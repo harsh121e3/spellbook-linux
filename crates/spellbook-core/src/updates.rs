@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::linux_sysfs;
 
-pub const SPELLBOOK_REPO_SLUG: &str = "harsh121e3/spellbook";
+pub const SPELLBOOK_REPO_SLUG: &str = "harsh121e3/spellbook-linux";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

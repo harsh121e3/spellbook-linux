@@ -17,7 +17,21 @@
   - **Wayland & X11 Display Control**: Auto-detects `cosmic-randr` (Pop!_OS COSMIC), `wlr-randr`, and `xrandr`, plus `/sys/class/backlight/*` brightness.
   - **Battery Care**: `/sys/class/power_supply/BAT*` (`charge_control_end_threshold`, Charge Once to 100%, wear/cycle health, wattage, barrel vs USB-C detection).
 
-## Prerequisites (Ubuntu / Pop!_OS / Debian)
+## Quick Install (Prebuilt Binary + udev + gpu-helper)
+
+Install the latest release on any Linux distro (Ubuntu / Pop!_OS / Debian / Fedora / Arch) with one command:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/harsh121e3/spellbook-linux/main/install/install-from-github.sh | sudo bash
+```
+
+Optional — enable instant zero-reboot eBPF GPU Eco mode (reboot once after running):
+
+```bash
+sudo /usr/local/lib/spellbook/gpu-helper lsm-enable
+```
+
+## Build from Source (Ubuntu / Pop!_OS / Debian)
 
 ```bash
 sudo apt install build-essential pkg-config clang \
@@ -27,10 +41,9 @@ sudo apt install build-essential pkg-config clang \
 
 Plus Rust (`rustup`) and Node.js 20+.
 
-## Build & Install
-
 ```bash
-chmod +x build-linux.sh install/install-linux.sh
+git clone https://github.com/harsh121e3/spellbook-linux.git
+cd spellbook-linux
 ./build-linux.sh
 sudo ./install/install-linux.sh
 ```
