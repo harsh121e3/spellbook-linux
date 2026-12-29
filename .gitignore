@@ -1,0 +1,23 @@
+# Rust build artifacts
+/target
+Cargo.lock
+
+# Frontend dependencies & build
+/ui/node_modules
+/ui/dist
+
+# Packaged release output
+/dist
+
+# Compiled vendored C helpers
+/vendor/gpu-helper/gpu-helper
+/vendor/gpu-helper/bpf_blob.h
+/vendor/gpu-helper/bpf/*.o
+/vendor/wlr-randr/wlr-randr
+/vendor/wlr-randr/wlr-output-management-unstable-v1-client-protocol.h
+/vendor/wlr-randr/wlr-output-management-unstable-v1-protocol.c
+
+# OS / editor noise
+.DS_Store
+*.swp
+*.log

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Spellbook
+Comment=ASUS TUF & ROG Hardware Control Center for Linux
+Exec=/usr/local/bin/spellbook
+Icon=spellbook
+Terminal=false
+Categories=Utility;System;HardwareSettings;
+Keywords=ASUS;ROG;TUF;G-Helper;Fan;RGB;GPU;Battery;
+StartupWMClass=spellbook
