@@ -165,37 +165,71 @@ function familyBadge(f: PadFamily): string {
 }
 
 function readConnectedPads(hidList: HidGamepadInfo[]): PadSnapshot[] {
-  if (typeof navigator === "undefined" || !navigator.getGamepads) return [];
-  const raw = navigator.getGamepads();
   const list: PadSnapshot[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const gp = raw[i];
-    if (!gp || !gp.connected) continue;
-    const key = extractProfileKey(gp.id);
-    const hidMatch =
-      hidList.find((h) => key.includes(h.vendor_id.replace("0x", "")) && key.includes(h.product_id.replace("0x", ""))) ??
-      hidList[list.length];
-    const act = (gp as Gamepad & { vibrationActuator?: { playEffect?: unknown } }).vibrationActuator;
+  if (typeof navigator !== "undefined" && navigator.getGamepads) {
+    const raw = navigator.getGamepads();
+    for (let i = 0; i < raw.length; i++) {
+      const gp = raw[i];
+      if (!gp || !gp.connected) continue;
+      const key = extractProfileKey(gp.id);
+      const hidMatch =
+        hidList.find((h) => key.includes(h.vendor_id.replace("0x", "")) && key.includes(h.product_id.replace("0x", ""))) ??
+        hidList[list.length];
+      const act = (gp as Gamepad & { vibrationActuator?: { playEffect?: unknown } }).vibrationActuator;
+      list.push({
+        index: gp.index,
+        rawId: gp.id,
+        name: cleanPadName(gp.id),
+        profileKey: key,
+        family: detectFamily(gp.id, hidMatch),
+        mapping: gp.mapping || "raw-hid",
+        canRumble: Boolean(act && typeof act.playEffect === "function"),
+        timestamp: gp.timestamp,
+        buttons: Array.from(gp.buttons, (b) => ({ pressed: b.pressed, value: b.value })),
+        axes: Array.from(gp.axes, (a) => Number(a) || 0),
+        leftStick: {
+          x: gp.axes[0] ?? 0,
+          y: gp.axes[1] ?? 0,
+          pressed: Boolean(gp.buttons[10]?.pressed),
+        },
+        rightStick: {
+          x: gp.axes[2] ?? 0,
+          y: gp.axes[3] ?? 0,
+          pressed: Boolean(gp.buttons[11]?.pressed),
+        },
+      });
+    }
+  }
+  if (list.length > 0) return list;
+
+  // Linux WebKitGTK fallback: navigator.getGamepads() is unimplemented on WebKitGTK,
+  // so build live PadSnapshots directly from the Rust /dev/input/js* joystick backend!
+  for (let i = 0; i < hidList.length; i++) {
+    const h = hidList[i];
+    if (!h.is_linux_js) continue;
+    const btns = h.buttons ?? [];
+    const ax = h.axes ?? [0, 0, 0, 0];
+    const key = h.path_key || `${h.vendor_id.replace("0x", "")}:${h.product_id.replace("0x", "")}`;
     list.push({
-      index: gp.index,
-      rawId: gp.id,
-      name: cleanPadName(gp.id),
+      index: h.js_index ?? i,
+      rawId: `${h.product_name} (Vendor: ${h.vendor_id.replace("0x", "")} Product: ${h.product_id.replace("0x", "")})`,
+      name: h.product_name,
       profileKey: key,
-      family: detectFamily(gp.id, hidMatch),
-      mapping: gp.mapping || "raw-hid",
-      canRumble: Boolean(act && typeof act.playEffect === "function"),
-      timestamp: gp.timestamp,
-      buttons: Array.from(gp.buttons, (b) => ({ pressed: b.pressed, value: b.value })),
-      axes: Array.from(gp.axes, (a) => Number(a) || 0),
+      family: detectFamily(h.product_name, h),
+      mapping: "linux-js",
+      canRumble: true,
+      timestamp: h.timestamp_ms ?? performance.now(),
+      buttons: btns.map((b) => ({ pressed: Boolean(b.pressed), value: Number(b.value) || 0 })),
+      axes: ax.map((a) => Number(a) || 0),
       leftStick: {
-        x: gp.axes[0] ?? 0,
-        y: gp.axes[1] ?? 0,
-        pressed: Boolean(gp.buttons[10]?.pressed),
+        x: ax[0] ?? 0,
+        y: ax[1] ?? 0,
+        pressed: Boolean(btns[10]?.pressed),
       },
       rightStick: {
-        x: gp.axes[2] ?? 0,
-        y: gp.axes[3] ?? 0,
-        pressed: Boolean(gp.buttons[11]?.pressed),
+        x: ax[2] ?? 0,
+        y: ax[3] ?? 0,
+        pressed: Boolean(btns[11]?.pressed),
       },
     });
   }
@@ -203,33 +237,39 @@ function readConnectedPads(hidList: HidGamepadInfo[]): PadSnapshot[] {
 }
 
 export function triggerGamepadRumble(index?: number, durationMs = 240, strong = 0.65, weak = 0.45): void {
-  if (typeof navigator === "undefined" || !navigator.getGamepads) return;
-  const pads = navigator.getGamepads();
-  for (let i = 0; i < pads.length; i++) {
-    const gp = pads[i];
-    if (!gp || !gp.connected) continue;
-    if (index !== undefined && gp.index !== index) continue;
-    const act = (
-      gp as Gamepad & {
-        vibrationActuator?: {
-          playEffect?: (
-            type: string,
-            params: { startDelay: number; duration: number; weakMagnitude: number; strongMagnitude: number },
-          ) => Promise<unknown>;
-        };
+  let usedWebApi = false;
+  if (typeof navigator !== "undefined" && navigator.getGamepads) {
+    const pads = navigator.getGamepads();
+    for (let i = 0; i < pads.length; i++) {
+      const gp = pads[i];
+      if (!gp || !gp.connected) continue;
+      if (index !== undefined && gp.index !== index) continue;
+      const act = (
+        gp as Gamepad & {
+          vibrationActuator?: {
+            playEffect?: (
+              type: string,
+              params: { startDelay: number; duration: number; weakMagnitude: number; strongMagnitude: number },
+            ) => Promise<unknown>;
+          };
+        }
+      ).vibrationActuator;
+      if (act && typeof act.playEffect === "function") {
+        usedWebApi = true;
+        void act
+          .playEffect("dual-rumble", {
+            startDelay: 0,
+            duration: durationMs,
+            weakMagnitude: weak,
+            strongMagnitude: strong,
+          })
+          .catch(() => {});
       }
-    ).vibrationActuator;
-    if (act && typeof act.playEffect === "function") {
-      void act
-        .playEffect("dual-rumble", {
-          startDelay: 0,
-          duration: durationMs,
-          weakMagnitude: weak,
-          strongMagnitude: strong,
-        })
-        .catch(() => {});
+      if (index !== undefined) break;
     }
-    if (index !== undefined) break;
+  }
+  if (!usedWebApi) {
+    void api.rumbleGamepad(index, durationMs, strong, weak);
   }
 }
 
@@ -512,12 +552,14 @@ export function ControllerTester() {
       }
     };
     void scan();
-    const id = window.setInterval(() => void scan(), capturingSlot ? 120 : 900);
+    const hasLinuxJs = hidPads.some((h) => h.is_linux_js);
+    const intervalMs = hasLinuxJs ? 25 : capturingSlot ? 120 : 700;
+    const id = window.setInterval(() => void scan(), intervalMs);
     return () => {
       alive = false;
       window.clearInterval(id);
     };
-  }, [bindMacroForActivePad, capturingSlot, pushEvent]);
+  }, [bindMacroForActivePad, capturingSlot, pushEvent, hidPads.some((h) => h.is_linux_js)]);
 
   // Listen for synthetic keyboard/media macro injections (used by GameSir / Flydigi / Razer / 8BitDo / ROG Raikiri PC macros!)
   useEffect(() => {

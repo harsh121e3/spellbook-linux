@@ -387,7 +387,7 @@ export const THEMES: ThemeDef[] = [
   {
     id: "system",
     name: "System",
-    subtitle: "Follows Windows Dark/Light & accent",
+    subtitle: "Follows Linux desktop Dark/Light & accent",
     category: "neutral",
     previewGradient: "linear-gradient(135deg, #252A36, #141720 65%, #3B527A)",
     accent: "#7AAEFF",

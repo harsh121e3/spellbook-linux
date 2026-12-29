@@ -266,6 +266,10 @@ pub fn download_asus_update(url: &str) -> Result<String, String> {
 pub fn open_downloaded_update(path: &str) -> Result<(), String> {
     Command::new("xdg-open")
         .arg(path)
+        .env_remove("__NV_PRIME_RENDER_OFFLOAD")
+        .env_remove("__GLX_VENDOR_LIBRARY_NAME")
+        .env_remove("DRI_PRIME")
+        .env_remove("WEBKIT_DISABLE_DMABUF_RENDERER")
         .stdin(Stdio::null())
         .spawn()
         .map_err(|e| format!("xdg-open failed: {e}"))?;
@@ -277,6 +281,10 @@ pub fn open_drivers_folder() -> Result<(), String> {
     let _ = fs::create_dir_all(&dir);
     Command::new("xdg-open")
         .arg(&dir)
+        .env_remove("__NV_PRIME_RENDER_OFFLOAD")
+        .env_remove("__GLX_VENDOR_LIBRARY_NAME")
+        .env_remove("DRI_PRIME")
+        .env_remove("WEBKIT_DISABLE_DMABUF_RENDERER")
         .stdin(Stdio::null())
         .spawn()
         .map_err(|e| format!("xdg-open failed: {e}"))?;
@@ -306,7 +314,7 @@ pub fn check_spellbook_app_update(current_version: &str) -> Result<AppUpdateInfo
     let release_url = val
         .get("html_url")
         .and_then(|v| v.as_str())
-        .unwrap_or("https://github.com/harsh121e3/spellbook/releases")
+        .unwrap_or("https://github.com/harsh121e3/spellbook-linux/releases")
         .to_string();
     let published_at = val
         .get("published_at")
@@ -316,6 +324,32 @@ pub fn check_spellbook_app_update(current_version: &str) -> Result<AppUpdateInfo
         .take(10)
         .collect();
 
+    let (asset_name, download_url, asset_size_bytes) = val
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|a| {
+                    let name = a
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    name.ends_with(".tar.gz") || name.ends_with(".deb") || name.ends_with(".appimage")
+                })
+                .or_else(|| arr.first())
+        })
+        .map(|a| {
+            (
+                a.get("name").and_then(|v| v.as_str()).map(String::from),
+                a.get("browser_download_url")
+                    .and_then(|v| v.as_str())
+                    .map(String::from),
+                a.get("size").and_then(|v| v.as_u64()),
+            )
+        })
+        .unwrap_or((None, None, None));
+
     let update_available = compare_versions(&tag, current_version) == Ordering::Greater;
     Ok(AppUpdateInfo {
         current_version: current_version.to_string(),
@@ -324,9 +358,9 @@ pub fn check_spellbook_app_update(current_version: &str) -> Result<AppUpdateInfo
         release_name,
         release_notes,
         release_url,
-        asset_name: None,
-        download_url: None,
-        asset_size_bytes: None,
+        asset_name,
+        download_url,
+        asset_size_bytes,
         published_at,
     })
 }
@@ -337,6 +371,10 @@ pub fn download_and_stage_app_update(download_url: &str, _asset_name: &str) -> R
     }
     Command::new("xdg-open")
         .arg(download_url)
+        .env_remove("__NV_PRIME_RENDER_OFFLOAD")
+        .env_remove("__GLX_VENDOR_LIBRARY_NAME")
+        .env_remove("DRI_PRIME")
+        .env_remove("WEBKIT_DISABLE_DMABUF_RENDERER")
         .stdin(Stdio::null())
         .spawn()
         .map_err(|e| format!("Failed to open release download: {e}"))?;

@@ -31,6 +31,7 @@ pub enum AsusHwEvent {
     PowerStateNotice,
     MicMuteKey,
     CalculatorKey,
+    ScreenshotKey,
     Unknown(i32),
 }
 
@@ -54,6 +55,7 @@ impl AsusHwEvent {
             87 | 88 | 207 => Self::PowerStateNotice,
             122 | 124 => Self::MicMuteKey,
             181 => Self::CalculatorKey,
+            42 => Self::ScreenshotKey,
             other => Self::Unknown(other),
         }
     }
@@ -71,13 +73,14 @@ fn map_linux_keycode_to_event_id(code: u16) -> i32 {
         225 => 32,          // KEY_BRIGHTNESSUP
         407 => 78,          // KEY_FN_ESC
         248 | 505 => 124,   // KEY_MICMUTE
+        634 => 42,          // KEY_SELECTIVE_SCREENSHOT (Fn+F6 on ASUS TUF/ROG)
         _ => -1,
     }
 }
 
 fn map_scancode_to_event_id(scan: i32) -> i32 {
     match scan {
-        56 | 139 | 179 | 174 | 196 | 197 | 107 | 16 | 32 | 78 | 124 | 138 => scan,
+        42 | 56 | 139 | 179 | 174 | 196 | 197 | 107 | 16 | 32 | 78 | 124 | 138 => scan,
         _ => -1,
     }
 }

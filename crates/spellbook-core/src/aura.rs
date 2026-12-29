@@ -193,10 +193,19 @@ pub fn build_brightness_packet(level: u8) -> [u8; 17] {
     pkt
 }
 
+/// Returns true when the Linux `asus-nb-wmi` TUF keyboard RGB sysfs interface is available.
+/// On TUF laptops (e.g. FA607NUQ), using `kbd_rgb_mode` directly avoids conflicting raw HID
+/// writes and eliminates per-frame `HidApi::new()` device re-enumeration overhead.
+pub fn has_tuf_kbd_sysfs() -> bool {
+    std::path::Path::new("/sys/class/leds/asus::kbd_backlight/kbd_rgb_mode").exists()
+        || std::path::Path::new("/sys/class/leds/asus::kbd_backlight/multi_intensity").exists()
+}
+
 /// Fast-path single static RGB frame push used by software-driven dynamic modes.
 pub fn push_live_tuf_rgb(acpi: &AsusAcpi, rgb: (u8, u8, u8)) {
-    if acpi.is_connected() {
-        let _ = acpi.set_tuf_keyboard_rgb(0, rgb.0, rgb.1, rgb.2, 1);
+    if acpi.is_connected() && has_tuf_kbd_sysfs() {
+        let _ = acpi.set_tuf_keyboard_rgb_live(rgb.0, rgb.1, rgb.2);
+        return;
     }
 
     if has_aura_hid_device() {
@@ -249,7 +258,9 @@ pub fn apply_aura(
         b
     };
 
-    if has_aura_hid_device() {
+    let use_tuf_sysfs = acpi.is_connected() && has_tuf_kbd_sysfs();
+
+    if !use_tuf_sysfs && has_aura_hid_device() {
         if let Ok(api) = HidApi::new() {
             for info in api.device_list() {
                 if info.vendor_id() == ASUS_VID && AURA_PIDS.contains(&info.product_id()) {
@@ -277,8 +288,13 @@ pub fn apply_aura(
             AuraMode::Strobe => 10,
             _ => 0,
         };
-        let rgb_res =
-            acpi.set_tuf_keyboard_rgb(tuf_mode, rgb1.0, rgb1.1, rgb1.2, speed.linux_tuf_speed());
+        let rgb_res = if mode.is_software_driven() {
+            // Switch controller to live static mode without flashing NVRAM; light_engine drives frames
+            acpi.set_tuf_keyboard_rgb_live(rgb1.0, rgb1.1, rgb1.2)
+        } else {
+            acpi.set_tuf_keyboard_rgb(tuf_mode, rgb1.0, rgb1.1, rgb1.2, speed.linux_tuf_speed())
+        };
+        crate::light_engine::reset_live_rgb_cache();
         crate::append_log(&format!(
             "Light Linux TUF sysfs: mode={mode:?}({tuf_mode}) rgb=({},{},{}) bright={level} -> state={st_res:?} br={br_res:?} rgb={rgb_res:?}",
             rgb1.0, rgb1.1, rgb1.2
@@ -290,6 +306,10 @@ pub fn apply_aura(
 
 pub fn set_keyboard_brightness_only(acpi: &AsusAcpi, brightness: u8) {
     let clamped = brightness.clamp(0, 3);
+    if acpi.is_connected() && has_tuf_kbd_sysfs() {
+        let _ = acpi.device_set(dev::TUF_KB_BRIGHTNESS, clamped as i32);
+        return;
+    }
     let bright_pkt = build_brightness_packet(clamped);
     if has_aura_hid_device() {
         if let Ok(api) = HidApi::new() {

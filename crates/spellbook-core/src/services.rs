@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub struct AsusServiceEntry {
     pub name: String,
     pub display_name: String,
+    pub state: String,
+    pub start_mode: String,
     pub running: bool,
 }
 
@@ -28,38 +30,85 @@ const KNOWN_SERVICES: &[(&str, &str)] = &[
     ("spellbook-gpu-boot.service", "Spellbook GPU Boot Helper"),
 ];
 
-fn unit_load_and_active(unit: &str) -> (bool, bool) {
+fn unit_load_active_mode(unit: &str) -> (bool, bool, String, String) {
     let Ok(out) = Command::new("systemctl")
-        .args(["show", unit, "--property=LoadState,ActiveState", "--value"])
+        .args([
+            "show",
+            unit,
+            "--property=LoadState,ActiveState,UnitFileState",
+            "--value",
+        ])
         .stdin(Stdio::null())
         .output()
     else {
-        return (false, false);
+        return (false, false, "unknown".to_string(), "unknown".to_string());
     };
     if !out.status.success() {
-        return (false, false);
+        return (false, false, "unknown".to_string(), "unknown".to_string());
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let mut lines = text.lines().map(str::trim);
     let load = lines.next().unwrap_or("");
-    let active = lines.next().unwrap_or("");
+    let active = lines.next().unwrap_or("unknown");
+    let unit_file = lines.next().unwrap_or("");
     let installed = load == "loaded";
     let running = active == "active";
-    (installed, running)
+    let state = if active.is_empty() { "unknown" } else { active }.to_string();
+    let start_mode = if unit_file.is_empty() {
+        "static"
+    } else {
+        unit_file
+    }
+    .to_string();
+    (installed, running, state, start_mode)
 }
 
 pub fn is_asus_optimization_running() -> bool {
-    unit_load_and_active("asusd.service").1
+    if unit_load_active_mode("asusd.service").1 {
+        return true;
+    }
+    // Desktop environments (GNOME/Zorin gsd-media-keys, KDE, XFCE, MATE, Cinnamon, COSMIC)
+    // already toggle PipeWire mic mute on KEY_MICMUTE; syncing prevents double-toggling!
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .chars()
+            .all(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        if let Some(comm) = crate::linux_sysfs::read_attr(entry.path().join("comm")) {
+            if matches!(
+                comm.as_str(),
+                "gsd-media-keys"
+                    | "kded5"
+                    | "kded6"
+                    | "xfsettingsd"
+                    | "mate-settings-d"
+                    | "csd-media-keys"
+                    | "cosmic-osd"
+            ) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn query_asus_services() -> AsusServicesStatus {
     let mut services = Vec::new();
     for &(unit, label) in KNOWN_SERVICES {
-        let (installed, running) = unit_load_and_active(unit);
+        let (installed, running, state, start_mode) = unit_load_active_mode(unit);
         if installed {
             services.push(AsusServiceEntry {
                 name: unit.to_string(),
                 display_name: label.to_string(),
+                state,
+                start_mode,
                 running,
             });
         }
@@ -76,7 +125,7 @@ pub fn query_asus_services() -> AsusServicesStatus {
 pub fn stop_asus_services() -> Result<(AsusServicesStatus, String), String> {
     let mut stopped = 0usize;
     for unit in ["asusd.service", "supergfxd.service"] {
-        let (installed, running) = unit_load_and_active(unit);
+        let (installed, running, _, _) = unit_load_active_mode(unit);
         if installed && running {
             let ok = Command::new("pkexec")
                 .args(["systemctl", "stop", unit])
@@ -101,7 +150,7 @@ pub fn stop_asus_services() -> Result<(AsusServicesStatus, String), String> {
 pub fn start_asus_services() -> Result<(AsusServicesStatus, String), String> {
     let mut started = 0usize;
     for unit in ["asusd.service", "supergfxd.service"] {
-        let (installed, running) = unit_load_and_active(unit);
+        let (installed, running, _, _) = unit_load_active_mode(unit);
         if installed && !running {
             let ok = Command::new("pkexec")
                 .args(["systemctl", "start", unit])

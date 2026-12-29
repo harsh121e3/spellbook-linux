@@ -3,12 +3,24 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use thiserror::Error;
 
 use crate::gpu_helper;
 use crate::linux_sysfs::{self, attrs};
+
+static LAST_WRITTEN_TTP_CODE: AtomicI32 = AtomicI32::new(-1);
+static LAST_WRITTEN_TTP_MS: AtomicU64 = AtomicU64::new(0);
+
+fn epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 /// Compatibility ASUS device ID constants preserved for callers across `spellbook-core`.
 pub mod dev {
@@ -178,7 +190,7 @@ impl AsusAcpi {
         match device_id {
             dev::PERFORMANCE_MODE => {
                 linux_sysfs::is_attr_supported(attrs::THROTTLE_THERMAL_POLICY)
-                    || linux_sysfs::exists(linux_sysfs::PLATFORM_PROFILE)
+                    || linux_sysfs::has_platform_profile()
             }
             dev::BATTERY_LIMIT => self
                 .battery_dir
@@ -286,6 +298,8 @@ impl AsusAcpi {
 
     pub fn set_performance_mode(&self, mode: PerformanceMode) -> Result<i32, AcpiError> {
         let code = mode.acpi_code();
+        LAST_WRITTEN_TTP_CODE.store(code, Ordering::SeqCst);
+        LAST_WRITTEN_TTP_MS.store(epoch_ms(), Ordering::SeqCst);
         let mut any_ok = false;
 
         if linux_sysfs::is_attr_supported(attrs::THROTTLE_THERMAL_POLICY) {
@@ -299,6 +313,7 @@ impl AsusAcpi {
         }
 
         if any_ok {
+            LAST_WRITTEN_TTP_MS.store(epoch_ms(), Ordering::SeqCst);
             Ok(1)
         } else {
             Err(AcpiError::IoctlFailed(
@@ -306,6 +321,34 @@ impl AsusAcpi {
                     .to_string(),
             ))
         }
+    }
+
+    /// Reads the live hardware thermal policy code (`0=Balanced`, `1=Turbo`, `2=Silent`)
+    /// from `throttle_thermal_policy` or Kernel 7.0 `platform-profile`.
+    pub fn read_hw_thermal_policy_code(&self) -> Option<i32> {
+        if let Some(v) = linux_sysfs::read_attr_int(attrs::THROTTLE_THERMAL_POLICY) {
+            if (0..=2).contains(&v) {
+                return Some(v as i32);
+            }
+        }
+        if let Some((prof_path, _)) = linux_sysfs::resolve_platform_profile_paths() {
+            if let Some(name) = linux_sysfs::read_attr(prof_path) {
+                return match name.as_str() {
+                    "quiet" | "low-power" => Some(2),
+                    "performance" => Some(1),
+                    "balanced" | "balanced-performance" => Some(0),
+                    _ => None,
+                };
+            }
+        }
+        None
+    }
+
+    /// Returns `true` if Spellbook itself wrote this thermal policy code within the last 1.5s
+    /// (prevents self-triggered loops when watching `Fn+F5` kernel-handled policy changes).
+    pub fn was_thermal_policy_written_recently(&self, code: i32) -> bool {
+        LAST_WRITTEN_TTP_CODE.load(Ordering::SeqCst) == code
+            && epoch_ms().saturating_sub(LAST_WRITTEN_TTP_MS.load(Ordering::SeqCst)) < 1500
     }
 
     pub fn set_battery_limit(&self, percent: u8) -> Result<i32, AcpiError> {
@@ -681,8 +724,9 @@ impl AsusAcpi {
         Ok(1)
     }
 
-    /// Writes ASUS TUF keyboard RGB mode (`1 mode R G B speed`) to `kbd_rgb_mode`,
+    /// Writes ASUS TUF keyboard RGB mode (`cmd mode R G B speed`) to `kbd_rgb_mode`,
     /// matching `g-helper-linux`'s `SetKeyboardRgbMode`.
+    /// Uses `cmd=1` (apply & persist to EC NVRAM) for explicit user-saved modes.
     pub fn set_tuf_keyboard_rgb(
         &self,
         mode: u8,
@@ -691,9 +735,27 @@ impl AsusAcpi {
         b: u8,
         speed_idx: u8,
     ) -> Result<i32, AcpiError> {
+        self.write_tuf_keyboard_rgb(1, mode, r, g, b, speed_idx)
+    }
+
+    /// Fast live-frame RGB write (`cmd=0` = apply immediately in RAM without NVRAM save)
+    /// for smooth, zero-flicker software animations (Screen Sync, Audio Pulse, Dual Wave, etc.).
+    pub fn set_tuf_keyboard_rgb_live(&self, r: u8, g: u8, b: u8) -> Result<i32, AcpiError> {
+        self.write_tuf_keyboard_rgb(0, 0, r, g, b, 1)
+    }
+
+    fn write_tuf_keyboard_rgb(
+        &self,
+        cmd: u8,
+        mode: u8,
+        r: u8,
+        g: u8,
+        b: u8,
+        speed_idx: u8,
+    ) -> Result<i32, AcpiError> {
         let mode_path = Path::new("/sys/class/leds/asus::kbd_backlight/kbd_rgb_mode");
         if mode_path.exists() {
-            let val = format!("1 {mode} {r} {g} {b} {speed_idx}");
+            let val = format!("{cmd} {mode} {r} {g} {b} {speed_idx}");
             linux_sysfs::write_attr(mode_path, &val).map_err(AcpiError::IoctlFailed)?;
             return Ok(1);
         }

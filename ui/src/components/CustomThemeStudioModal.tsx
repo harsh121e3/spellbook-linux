@@ -1073,7 +1073,7 @@ export function CustomThemeStudioModal({
                 <input
                   className="text-input"
                   style={{ width: 205, fontSize: 11, padding: "3px 8px" }}
-                  placeholder="Or type any Windows font…"
+                  placeholder="Or type any installed system font…"
                   value={draft.custom_font_family ?? ""}
                   onChange={(e) => setDraft((d) => ({ ...d, custom_font_family: e.target.value }))}
                 />
@@ -1837,7 +1837,7 @@ export function CustomThemeStudioModal({
                         { key: "label_balanced", label: "Balanced Mode", ph: "Balanced" },
                         { key: "label_turbo", label: "Turbo Mode", ph: "Turbo" },
                         { key: "label_ram", label: "RAM Card", ph: "MEMORY (RAM)" },
-                        { key: "label_storage", label: "Storage Card", ph: "STORAGE (C:)" },
+                        { key: "label_storage", label: "Storage Card", ph: "STORAGE (/)" },
                         { key: "label_battery", label: "Battery Card", ph: "BATTERY & ETA" },
                         { key: "label_cooling", label: "Cooling Card", ph: "FANS & COOLING" },
                       ] as const

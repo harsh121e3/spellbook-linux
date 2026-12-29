@@ -502,6 +502,11 @@ export interface CoalescedToast {
   target_page: string;
 }
 
+export interface HidGamepadButton {
+  pressed: boolean;
+  value: number;
+}
+
 export interface HidGamepadInfo {
   path_key: string;
   product_name: string;
@@ -515,6 +520,11 @@ export interface HidGamepadInfo {
   known_macros: string[];
   raw_report_hex: string | null;
   active_hid_signals: string[];
+  is_linux_js?: boolean;
+  js_index?: number | null;
+  timestamp_ms?: number;
+  buttons?: HidGamepadButton[];
+  axes?: number[];
 }
 
 export interface PrerequisitesStatus {

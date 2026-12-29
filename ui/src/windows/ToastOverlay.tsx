@@ -21,10 +21,12 @@ export function ToastOverlay() {
   useEffect(() => {
     document.documentElement.classList.add("hud-root");
     let active = true;
+    let cachedAccent = "#7AAEFF";
     Promise.all([api.getConfig(), api.getCapabilities(), api.getLatestToast()]).then(([c, cap, latest]) => {
       if (!active) return;
+      cachedAccent = cap.windows_accent_hex;
       setNotifCfg(c.notifications);
-      applyThemeToDocument(c.theme, c.custom_accent_hex, cap.windows_accent_hex, undefined, c.custom_themes);
+      applyThemeToDocument(c.theme, c.custom_accent_hex, cachedAccent, undefined, c.custom_themes);
       if (latest) {
         setToast({ ...latest, updatedAt: Date.now() });
       }
@@ -33,7 +35,7 @@ export function ToastOverlay() {
     const unsubCfg = api.subscribeConfig((c) => {
       if (!active) return;
       setNotifCfg(c.notifications);
-      applyThemeToDocument(c.theme, c.custom_accent_hex, undefined, undefined, c.custom_themes);
+      applyThemeToDocument(c.theme, c.custom_accent_hex, cachedAccent, undefined, c.custom_themes);
     });
 
     const unsubToast = api.subscribeToast((incoming) => {

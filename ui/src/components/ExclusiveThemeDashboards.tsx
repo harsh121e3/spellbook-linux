@@ -261,7 +261,7 @@ function WyrmSanctumDashboard(p: HomeLayoutSharedProps) {
             </div>
             <div className="wyrm-hoard-item">
               <div className="wyrm-hoard-top">
-                <span>HOARD (C:)</span>
+                <span>HOARD (/)</span>
                 <strong>{Math.max(0, tel.storage_total_gb - tel.storage_used_gb).toFixed(0)} GB Free</strong>
               </div>
               <div className="wyrm-pillar-bar gold"><span style={{ width: `${diskPct}%` }} /></div>
@@ -1328,7 +1328,7 @@ function NeoTokyoRoninDashboard(p: HomeLayoutSharedProps) {
     {
       code: "04 // RAM BUS",
       val: `${ramPct}%`,
-      sub: `${(tel.ram_used_mb / 1024).toFixed(1)} / ${(tel.ram_total_mb / 1024).toFixed(0)} GB · C: ${diskAvailGb}G FREE`,
+      sub: `${(tel.ram_used_mb / 1024).toFixed(1)} / ${(tel.ram_total_mb / 1024).toFixed(0)} GB · / ${diskAvailGb}G FREE`,
       pct: ramPct,
       pink: true,
       onClick: () => p.onOpenPage("performance"),

@@ -4,10 +4,13 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
 fn runtime_socket_path() -> PathBuf {
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    base.join("spellbook.sock")
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir).join("spellbook.sock");
+        }
+    }
+    let uid = unsafe { libc::geteuid() };
+    PathBuf::from(format!("/tmp/spellbook-{uid}.sock"))
 }
 
 fn install_panic_logger(data_dir: &PathBuf) {

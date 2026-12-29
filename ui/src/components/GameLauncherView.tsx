@@ -288,12 +288,13 @@ export function GameLauncherView({
   const handleAddCustomGame = async () => {
     const raw = addPathInput.trim().replace(/^"+|"+$/g, "");
     if (!raw) {
-      onSetGameRuleMsg("Click Browse .exe or enter a game executable path first.");
+      onSetGameRuleMsg("Click Browse or enter a game executable path or Steam URL first.");
       return;
     }
-    const isFullPath = raw.includes("\\") || raw.includes("/") || raw.includes(":");
+    const isUri = /^(steam|heroic|lutris):/i.test(raw);
+    const isFullPath = isUri || raw.includes("\\") || raw.includes("/") || raw.includes(":");
     const baseName = raw.split(/[\\/]/).pop() ?? raw;
-    const processName = /\.(exe|lnk|bat)$/i.test(baseName) ? baseName : `${baseName}.exe`;
+    const processName = isUri ? `game_${baseName}` : baseName;
     const displayName = addNameInput.trim() || prettyNameFromPath(baseName);
     const panelMaxHz = caps.display.available_hz.length ? Math.max(...caps.display.available_hz) : 0;
 
@@ -317,7 +318,7 @@ export function GameLauncherView({
     onSetGameRuleMsg(
       isFullPath
         ? `Added "${displayName}" — Play & Auto-Boost ready!`
-        : `Added "${displayName}" — click Play or Edit to link its .exe path for 1-click launch.`,
+        : `Added "${displayName}" — click Play or Edit to link its executable path for 1-click launch.`,
     );
   };
 
@@ -582,12 +583,12 @@ export function GameLauncherView({
                 }
               }}
             >
-              <FolderOpen size={12} style={{ verticalAlign: "middle", marginRight: 4 }} /> Browse .exe
+              <FolderOpen size={12} style={{ verticalAlign: "middle", marginRight: 4 }} /> Browse Game
             </button>
             <input
               className="text-input"
               style={{ flex: "1 1 220px", fontSize: 12 }}
-              placeholder="Full path to game .exe or shortcut (e.g. D:\Games\Bloodborne\Bloodborne.exe)"
+              placeholder="Executable path or Steam/Heroic/Lutris URI (e.g. /path/to/game or steam://rungameid/1245620)"
               value={addPathInput}
               onChange={(e) => setAddPathInput(e.target.value)}
               onKeyDown={(e) => {

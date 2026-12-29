@@ -124,7 +124,6 @@ import type {
   PerformanceMode,
   PowerProfileConfig,
   PrerequisitesStatus,
-  ScreenCorner,
   SpellbookConfig,
   TelemetrySnapshot,
   VisualMode,
@@ -140,7 +139,6 @@ const NAV_ITEMS: { id: Page; label: string; icon: typeof Home }[] = [
   { id: "battery", label: "Battery", icon: BatteryCharging },
   { id: "devices", label: "Devices", icon: Usb },
   { id: "lighting", label: "Lighting", icon: Palette },
-  { id: "updates", label: "Updates", icon: Download },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
@@ -361,15 +359,15 @@ export function App() {
       setPrereqBusy(component);
       const label =
         component === "pawnio"
-          ? "PawnIO driver"
+          ? "Linux hardware helper"
           : component === "media-tools"
             ? "yt-dlp & FFmpeg"
             : component === "ytdlp"
               ? "yt-dlp"
               : component === "ffmpeg"
                 ? "FFmpeg"
-                : "ASUS Support page";
-      setPrereqMsg({ ok: true, text: `Installing ${label} via official WinGet package… (may take 15–45s)` });
+                : "ASUS Linux kernel driver";
+      setPrereqMsg({ ok: true, text: `Configuring ${label}…` });
       try {
         const res = await api.installPrerequisite(component);
         setPrereqStatus(res.status);
@@ -1391,6 +1389,7 @@ export function App() {
 
       {/* SIDEBAR-FREE TOP PILL NAVIGATION BAR */}
       <header className="topbar" onMouseDown={(e) => {
+        if (e.button !== 0) return;
         if ((e.target as HTMLElement).closest("button, input, select, .topbar-brand")) return;
         startDrag();
       }}>
@@ -1505,9 +1504,9 @@ export function App() {
             <div style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 12, lineHeight: 1.4 }}>
               <AlertTriangle size={16} style={{ color: "#FBBF24", flexShrink: 0 }} />
               <span>
-                <strong>ASUS ATKACPI interface not detected</strong> — install{" "}
-                <strong>ASUS System Control Interface v3</strong> from ASUS Support (and run Spellbook as Administrator)
-                to unlock fan curves, power limits, battery cap, GPU Eco/MUX, and TUF keyboard control.
+                <strong>ASUS WMI / sysfs interface not detected</strong> — ensure the{" "}
+                <strong>asus-nb-wmi</strong> / <strong>asus-armoury</strong> Linux kernel modules are loaded and run{" "}
+                <code>sudo ./install/install-linux.sh</code> to install udev rules &amp; <code>gpu-helper</code>.
               </span>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -2046,7 +2045,7 @@ export function App() {
                       key={drv.drive_letter}
                       className="footer-pill"
                       onClick={() => void api.openDrive(drv.drive_letter)}
-                      title={`Click to open ${drv.drive_letter}\\ in File Explorer (${drv.file_system})`}
+                      title={`Click to open ${drv.drive_letter} in File Manager (${drv.file_system})`}
                       style={{
                         cursor: "pointer",
                         textAlign: "left",
@@ -2400,7 +2399,7 @@ export function App() {
                               className="seg-btn"
                               style={{ padding: "3px 8px", fontSize: 11 }}
                               onClick={() => void api.openDrive(drv.drive_letter)}
-                              title={`Open ${drv.drive_letter}\\ in Explorer`}
+                              title={`Open ${drv.drive_letter} in File Manager`}
                             >
                               <FolderOpen size={11} style={{ verticalAlign: "middle", marginRight: 4 }} />
                               Open
@@ -2438,7 +2437,7 @@ export function App() {
               <div className="card">
                 <div className="card-title" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-                    <Server size={15} /> ASUS / Armoury Crate Services
+                    <Server size={15} /> ASUS / Power Systemd Services
                   </span>
                   <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
                     <button
@@ -2493,7 +2492,7 @@ export function App() {
                   </div>
                 </div>
                 <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginBottom: 10 }}>
-                  Stopping Armoury Crate services frees RAM and stops background conflicts with Spellbook fan curves & lighting.
+                  Stopping conflicting ASUS daemons (asusd / supergfxd) prevents background conflicts with Spellbook fan curves, GPU switching &amp; lighting.
                 </div>
                 {servicesMsg && (
                   <div style={{ fontSize: 11.5, color: "var(--accent)", marginBottom: 8 }}>{servicesMsg}</div>
@@ -4372,27 +4371,8 @@ export function App() {
 
                 <div className="setting-row">
                   <div>
-                    <div className="setting-label">Screen Corner</div>
-                    <div className="setting-desc">Where coalesced notifications appear</div>
-                  </div>
-                  <select
-                    className="select-input"
-                    value={config.notifications.location}
-                    onChange={async (e) =>
-                      setConfig(await api.setNotifications({ ...config.notifications, location: e.target.value as ScreenCorner }))
-                    }
-                  >
-                    <option value="top-left">Top Left</option>
-                    <option value="top-right">Top Right</option>
-                    <option value="bottom-left">Bottom Left</option>
-                    <option value="bottom-right">Bottom Right</option>
-                  </select>
-                </div>
-
-                <div className="setting-row">
-                  <div>
                     <div className="setting-label">Duration</div>
-                    <div className="setting-desc">Auto-dismiss timer refreshed smoothly on repeated presses</div>
+                    <div className="setting-desc">Auto-dismiss timeout for native Linux desktop notifications</div>
                   </div>
                   <div className="slider-wrap">
                     <input
@@ -4509,11 +4489,9 @@ export function App() {
                   )}
                   <div className="setting-row">
                     <div>
-                      <div className="setting-label">Run on Windows Startup</div>
+                      <div className="setting-label">Run on Login (Autostart)</div>
                       <div className="setting-desc">
-                        {caps.is_admin
-                          ? "Task Scheduler logon task (Admin, battery-safe, unlimited runtime, zero UAC)"
-                          : "Starts automatically when you sign in to Windows"}
+                        Creates an XDG autostart entry in ~/.config/autostart/spellbook.desktop
                       </div>
                     </div>
                     <button
@@ -4537,7 +4515,7 @@ export function App() {
                     <div className="setting-row">
                       <div>
                         <div className="setting-label">Start Minimized to Tray</div>
-                        <div className="setting-desc">Launch quietly into the system tray on Windows boot</div>
+                        <div className="setting-desc">Launch quietly into the system tray on login</div>
                       </div>
                       <button
                         className={`toggle ${config.start_minimized ? "on" : ""}`}
@@ -4557,7 +4535,7 @@ export function App() {
                   {startupMsg && (
                     <div style={{ fontSize: 11.5, color: "var(--accent)", marginTop: 6 }}>{startupMsg}</div>
                   )}
-                  <div className="setting-row">
+                  <div className="setting-row" style={{ borderBottom: "none", paddingBottom: 0 }}>
                     <div>
                       <div className="setting-label">Minimize to Tray on Close</div>
                       <div className="setting-desc">Auto-hibernates UI (~20 MB RAM) while Fn-keys, Sleep/Wake recovery &amp; HUD stay active</div>
@@ -4573,31 +4551,6 @@ export function App() {
                           }),
                         )
                       }
-                    />
-                  </div>
-                  <div className="setting-row" style={{ borderBottom: "none", paddingBottom: 0 }}>
-                    <div>
-                      <div className="setting-label">Clamshell Mode (Keep Awake on Lid Close · AC)</div>
-                      <div className="setting-desc">Keeps laptop awake when lid is closed on AC power for external monitor setups</div>
-                    </div>
-                    <button
-                      className={`toggle ${config.clamshell_mode ? "on" : ""}`}
-                      onClick={async () => {
-                        setStartupMsg(null);
-                        try {
-                          const updated = await api.setGhelperExtras({
-                            clamshellMode: !config.clamshell_mode,
-                          });
-                          setConfig(updated);
-                          setStartupMsg(
-                            updated.clamshell_mode
-                              ? "Clamshell Mode enabled — closing lid on AC stays awake."
-                              : "Clamshell Mode disabled — closing lid on AC sleeps normally.",
-                          );
-                        } catch (err) {
-                          setStartupMsg(String(err));
-                        }
-                      }}
                     />
                   </div>
                 </div>
@@ -4697,7 +4650,7 @@ export function App() {
                     </div>
                     <div className="setting-row">
                       <div>
-                        <div className="setting-label">ASUS ATKACPI Control Bus</div>
+                        <div className="setting-label">ASUS WMI / sysfs Control Bus</div>
                         <div className="setting-desc">
                           {caps.supports_gpu_mux ? "Hardware MUX + " : ""}
                           {caps.supports_gpu_eco ? "GPU Eco Supported" : "Standard Hybrid Graphics"}
@@ -4722,12 +4675,12 @@ export function App() {
                     <div className="setting-row">
                       <div>
                         <div className="setting-label">
-                          {caps.is_amd_cpu ? "Ryzen SMU / PawnIO Driver" : "Intel RAPL MSR / PawnIO Driver"}
+                          {caps.is_amd_cpu ? "Linux RAPL / ryzen_smu / gpu-helper" : "Linux RAPL / MSR / gpu-helper"}
                         </div>
                         <div className="setting-desc">
                           {caps.is_amd_cpu
-                            ? "Enables live APU package wattage & Curve Optimizer undervolt"
-                            : "Enables live hardware Intel CPU package wattage telemetry"}
+                            ? "Enables hardware power control, eBPF GPU Eco & optional ryzen_smu Curve Optimizer"
+                            : "Enables hardware power control, eBPF GPU Eco & Intel MSR undervolting"}
                         </div>
                       </div>
                       <span className="status-pill accent">{caps.pawn_status.replace("_", " ")}</span>
@@ -4740,15 +4693,15 @@ export function App() {
                     </div>
                     <div className="setting-row">
                       <div>
-                        <div className="setting-label">Execution Privileges</div>
-                        <div className="setting-desc">Required for direct ATKACPI, GPU Eco & ASUS service control</div>
+                        <div className="setting-label">Hardware Access Permissions</div>
+                        <div className="setting-desc">Granted via 90-spellbook.rules udev rules &amp; gpu-helper sudoers</div>
                       </div>
-                      <span className="status-pill accent">{caps.is_admin ? "Administrator Elevated" : "Standard User"}</span>
+                      <span className="status-pill accent">{caps.is_admin ? "Hardware Access Ready" : "Install udev Rules"}</span>
                     </div>
                     <div className="setting-row">
                       <div>
                         <div className="setting-label">Backend Engine</div>
-                        <div className="setting-desc">Pure Rust native Win32 + Tauri WebView2</div>
+                        <div className="setting-desc">Pure Rust Linux sysfs/WMI + Tauri WebKitGTK</div>
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <span className="status-pill">
@@ -4768,7 +4721,7 @@ export function App() {
                     <div className="setting-row">
                       <div>
                         <div className="setting-label">Tray Memory Saver &amp; Listeners</div>
-                        <div className="setting-desc">WebView2 hibernation (~20 MB idle), Sleep/Wake recovery, Fn-keys, ETW FPS &amp; Game Auto-Boost</div>
+                        <div className="setting-desc">WebKitGTK hibernation, Sleep/Wake recovery, evdev Fn-keys, X11 Global Hotkeys &amp; Game Auto-Boost</div>
                       </div>
                       <span className="status-pill">{config.minimize_to_tray ? "Tray Hibernation" : "Direct Close"}</span>
                     </div>
@@ -4795,9 +4748,9 @@ export function App() {
 
                   <div className="setting-row">
                     <div>
-                      <div className="setting-label">ASUS System Control Interface v3 (Required for Hardware Control)</div>
+                      <div className="setting-label">ASUS Linux WMI / Armoury Kernel Modules (Required)</div>
                       <div className="setting-desc">
-                        Provides \\.\ATKACPI for fan curves, thermal profiles, GPU Eco/MUX, battery caps & TUF RGB.
+                        Uses /sys/devices/platform/asus-nb-wmi and asus-armoury firmware-attributes for fan curves, thermal profiles, GPU Eco/MUX, battery caps &amp; RGB.
                       </div>
                     </div>
                     {caps.acpi_connected ? (
@@ -4821,10 +4774,10 @@ export function App() {
                   <div className="setting-row">
                     <div>
                       <div className="setting-label">
-                        PawnIO Driver (Optional · {caps.is_amd_cpu ? "Live CPU Watts + Ryzen Undervolt" : "Live Intel CPU Watts"})
+                        Linux Hardware Helper (gpu-helper · {caps.is_amd_cpu ? "eBPF GPU Eco + Optional ryzen_smu" : "eBPF GPU Eco + MSR Undervolt"})
                       </div>
                       <div className="setting-desc">
-                        Official signed WinGet package (namazso.PawnIO) for real hardware CPU package wattage & AMD Curve Optimizer.
+                        Installed via sudo ./install/install-linux.sh for zero-reboot eBPF GPU Eco, NVML telemetry &amp; udev permissions.
                       </div>
                     </div>
                     {caps.pawn_status === "available" ? (
@@ -4847,9 +4800,9 @@ export function App() {
 
                   <div className="setting-row">
                     <div>
-                      <div className="setting-label">YouTube & Video Clip Trimmer (Optional · yt-dlp + FFmpeg)</div>
+                      <div className="setting-label">YouTube &amp; Video Clip Trimmer (Optional · yt-dlp + FFmpeg)</div>
                       <div className="setting-desc">
-                        Installs yt-dlp.yt-dlp & Gyan.FFmpeg via WinGet so optional From → To custom theme intro clips work right inside Spellbook.
+                        Installs yt-dlp &amp; FFmpeg via your Linux package manager so custom theme intro clips work right inside Spellbook.
                       </div>
                     </div>
                     {prereqStatus?.has_ytdlp && prereqStatus?.has_ffmpeg ? (
@@ -5038,8 +4991,8 @@ export function App() {
             </div>
             <p style={{ fontSize: 12.5, color: "var(--text-secondary)", lineHeight: 1.5, margin: "4px 0 14px" }}>
               {gpuConfirmModal.fromUltimate
-                ? `Switching out of Ultimate (dGPU Direct) back to Hybrid ${gpuConfirmModal.targetMode.toUpperCase()} updates your ASUS BIOS MUX switch. Windows must restart before the change takes effect.`
-                : `Switching to Ultimate routes the laptop display directly to your ${caps.dgpu_name ?? "dedicated GPU"} for maximum gaming FPS (+5–15% & VRR/G-Sync), bypassing the ${caps.igpu_name ?? "integrated GPU"}. This uses more battery and requires a Windows restart.`}
+                ? `Switching out of Ultimate (dGPU Direct) back to Hybrid ${gpuConfirmModal.targetMode.toUpperCase()} updates your ASUS BIOS MUX switch. A system reboot is required before the change takes effect.`
+                : `Switching to Ultimate routes the laptop display directly to your ${caps.dgpu_name ?? "dedicated GPU"} for maximum gaming FPS (+5–15% & VRR/G-Sync), bypassing the ${caps.igpu_name ?? "integrated GPU"}. This uses more battery and requires a system reboot.`}
             </p>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button className="seg-btn" onClick={() => setGpuConfirmModal(null)}>
@@ -5081,14 +5034,14 @@ export function App() {
             style={{ width: "min(450px, 92vw)", borderColor: "var(--border-strong)" }}
           >
             <div className="card-title" style={{ color: "var(--accent)" }}>
-              <Power size={16} /> Restart Windows to Apply MUX Switch
+              <Power size={16} /> Reboot System to Apply MUX Switch
             </div>
             <p style={{ fontSize: 12.5, color: "var(--text-secondary)", lineHeight: 1.5, margin: "4px 0 14px" }}>
               {rebootModal.message}
             </p>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button className="seg-btn" onClick={() => setRebootModal(null)}>
-                Restart Later
+                Reboot Later
               </button>
               <button
                 className="seg-btn active"
@@ -5098,7 +5051,7 @@ export function App() {
                   void api.restartWindows();
                 }}
               >
-                Restart Windows Now
+                Reboot Now
               </button>
             </div>
           </div>

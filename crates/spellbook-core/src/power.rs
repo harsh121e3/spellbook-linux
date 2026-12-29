@@ -61,12 +61,11 @@ impl CpuBoostMode {
 pub fn apply_windows_power_overlay(mode: PerformanceMode) -> u32 {
     let canonical = mode.platform_profile_name();
 
-    if linux_sysfs::exists(linux_sysfs::PLATFORM_PROFILE) {
-        let choices_raw =
-            linux_sysfs::read_attr(linux_sysfs::PLATFORM_PROFILE_CHOICES).unwrap_or_default();
+    if let Some((profile_path, choices_path)) = linux_sysfs::resolve_platform_profile_paths() {
+        let choices_raw = linux_sysfs::read_attr(&choices_path).unwrap_or_default();
         let choices: Vec<&str> = choices_raw.split_whitespace().collect();
         let resolved = resolve_supported_profile(canonical, &choices).unwrap_or(canonical);
-        if linux_sysfs::write_attr(linux_sysfs::PLATFORM_PROFILE, resolved).is_ok() {
+        if linux_sysfs::write_attr(&profile_path, resolved).is_ok() {
             return 0;
         }
     }
@@ -118,11 +117,20 @@ pub fn get_cpu_boost_mode() -> Option<CpuBoostMode> {
             CpuBoostMode::EfficientAggressive
         });
     }
+    // amd-pstate-epp (Linux 6.11+ / 7.0+) exposes per-core cpufreq/boost
+    let per_core_boost = Path::new("/sys/devices/system/cpu/cpu0/cpufreq/boost");
+    if let Some(boost) = linux_sysfs::read_int(per_core_boost) {
+        return Some(if boost == 0 {
+            CpuBoostMode::Disabled
+        } else {
+            CpuBoostMode::EfficientAggressive
+        });
+    }
     None
 }
 
-/// Applies Linux CPU Turbo Boost (`intel_pstate/no_turbo` or `cpufreq/boost`) and
-/// per-core AMD/Intel Energy Performance Preference (`energy_performance_preference`).
+/// Applies Linux CPU Turbo Boost (`intel_pstate/no_turbo`, `cpufreq/boost`, or per-core
+/// `cpu*/cpufreq/boost` on `amd-pstate-epp`) and per-core Energy Performance Preference (EPP).
 pub fn set_cpu_boost_mode(mode: CpuBoostMode) -> Result<(), String> {
     let enabled = mode != CpuBoostMode::Disabled;
     let mut boost_ok = false;
@@ -139,7 +147,7 @@ pub fn set_cpu_boost_mode(mode: CpuBoostMode) -> Result<(), String> {
         }
     }
 
-    // Apply Energy Performance Preference (EPP) across all CPU cores when supported
+    // Apply per-core boost (amd-pstate-epp) and Energy Performance Preference (EPP) across all CPU cores
     let epp = mode.epp_hint();
     let mut epp_ok = false;
     if let Ok(entries) = fs::read_dir("/sys/devices/system/cpu") {
@@ -148,10 +156,14 @@ pub fn set_cpu_boost_mode(mode: CpuBoostMode) -> Result<(), String> {
             if !name.starts_with("cpu") || !name[3..].chars().all(|c| c.is_ascii_digit()) {
                 continue;
             }
-            let epp_path = entry
-                .path()
-                .join("cpufreq")
-                .join("energy_performance_preference");
+            let cpufreq_dir = entry.path().join("cpufreq");
+            let core_boost = cpufreq_dir.join("boost");
+            if core_boost.exists()
+                && linux_sysfs::write_int(&core_boost, if enabled { 1 } else { 0 }).is_ok()
+            {
+                boost_ok = true;
+            }
+            let epp_path = cpufreq_dir.join("energy_performance_preference");
             if epp_path.exists() && linux_sysfs::write_attr(&epp_path, epp).is_ok() {
                 epp_ok = true;
             }

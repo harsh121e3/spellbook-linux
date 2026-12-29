@@ -281,7 +281,7 @@ export function BatteryCareView({
           </span>
           <button className="seg-btn" style={{ padding: "5px 10px", fontSize: 11.5 }} onClick={() => void onRefreshHealth()}>
             <RefreshCw size={12} style={{ verticalAlign: "middle", marginRight: 5 }} />
-            Refresh WMI
+            Refresh Health
           </button>
         </div>
       </div>
@@ -534,7 +534,7 @@ export function BatteryCareView({
                   {healthPct != null ? `${healthPct.toFixed(1)}%` : "—"}
                 </div>
                 <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                  {wearPct != null ? `Wear ${wearPct.toFixed(1)}%` : "WMI reading"}
+                  {wearPct != null ? `Wear ${wearPct.toFixed(1)}%` : "Sysfs reading"}
                 </div>
               </div>
               <div style={{ padding: "8px 10px", borderRadius: isBlocky ? 2 : 10, background: "var(--bg-sunken)", border: "1px solid var(--border-subtle)" }}>

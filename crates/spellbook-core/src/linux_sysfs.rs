@@ -10,6 +10,7 @@ pub const ASUS_BUS_PLATFORM: &str = "/sys/bus/platform/devices/asus-nb-wmi";
 pub const FIRMWARE_ATTRIBUTES: &str = "/sys/class/firmware-attributes/asus-armoury/attributes";
 pub const PLATFORM_PROFILE: &str = "/sys/firmware/acpi/platform_profile";
 pub const PLATFORM_PROFILE_CHOICES: &str = "/sys/firmware/acpi/platform_profile_choices";
+pub const PLATFORM_PROFILE_CLASS_ROOT: &str = "/sys/class/platform-profile";
 pub const HWMON_ROOT: &str = "/sys/class/hwmon";
 pub const POWER_SUPPLY_ROOT: &str = "/sys/class/power_supply";
 pub const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
@@ -209,6 +210,44 @@ pub fn write_attr_int_all(attr: AttrDef, value: i64) -> Result<(), String> {
 pub fn pending_reboot() -> bool {
     let p = Path::new(FIRMWARE_ATTRIBUTES).join("pending_reboot");
     read_int(p) == Some(1)
+}
+
+/// Finds the Linux kernel 6.14+/7.0+ `/sys/class/platform-profile/platform-profile-*` directory,
+/// preferring the `asus-wmi` provider when multiple exist.
+pub fn find_platform_profile_class_dir() -> Option<PathBuf> {
+    let entries = fs::read_dir(PLATFORM_PROFILE_CLASS_ROOT).ok()?;
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    let mut fallback = None;
+    for dir in dirs {
+        if !dir.join("profile").exists() {
+            continue;
+        }
+        if let Some(name) = read_attr(dir.join("name")) {
+            if name.to_ascii_lowercase().contains("asus") {
+                return Some(dir);
+            }
+        }
+        if fallback.is_none() {
+            fallback = Some(dir);
+        }
+    }
+    fallback
+}
+
+/// Returns `(profile_path, choices_path)` for either legacy `/sys/firmware/acpi/platform_profile`
+/// or kernel 7.0+ `/sys/class/platform-profile/platform-profile-*/profile`.
+pub fn resolve_platform_profile_paths() -> Option<(PathBuf, PathBuf)> {
+    let legacy = PathBuf::from(PLATFORM_PROFILE);
+    if legacy.exists() {
+        return Some((legacy, PathBuf::from(PLATFORM_PROFILE_CHOICES)));
+    }
+    let dir = find_platform_profile_class_dir()?;
+    Some((dir.join("profile"), dir.join("choices")))
+}
+
+pub fn has_platform_profile() -> bool {
+    resolve_platform_profile_paths().is_some()
 }
 
 pub fn find_hwmon_by_name(names: &[&str]) -> Option<PathBuf> {

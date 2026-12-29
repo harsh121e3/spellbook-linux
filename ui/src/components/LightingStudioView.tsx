@@ -85,7 +85,7 @@ const LIGHT_MODES: LightModeItem[] = [
   { id: "heatmap", label: "CPU Heat", desc: "Automatic cyan → amber → red thermal map", group: "reactive" },
   { id: "gpumode", label: "GPU Mode", desc: "Reflects Eco / Standard / Optimized / Ultimate", group: "reactive" },
   { id: "battery", label: "Battery", desc: "Live charge-level colour gradient", group: "reactive" },
-  { id: "winaccent", label: "Win Accent", desc: "Mirrors your Windows accent colour", group: "reactive" },
+  { id: "winaccent", label: "System Accent", desc: "Mirrors your Linux desktop accent colour", group: "reactive" },
 ];
 
 const QUICK_DOTS: { name: string; hex: string }[] = [

@@ -397,7 +397,7 @@ impl SpellbookBackend {
             .ok()
             .and_then(|s| s.cpus().first().map(|c| c.brand().trim().to_string()))
             .filter(|b| !b.is_empty())
-            .unwrap_or_else(|| "Windows x64 Processor".to_string());
+            .unwrap_or_else(|| "Linux x86_64 Processor".to_string());
 
         let (device_model, bios_version) = query_device_model_and_bios();
 
@@ -778,6 +778,34 @@ impl SpellbookBackend {
         self.set_performance_mode_internal(mode, true)
     }
 
+    /// Syncs an externally-triggered hardware thermal policy change (such as `Fn+F5` intercepted
+    /// directly by Linux `asus-nb-wmi` or desktop power-profile switches) into Spellbook config,
+    /// applying custom fan curves, PPT limits, and CPU boost for the newly active profile.
+    pub fn sync_external_performance_mode(&self, mode: PerformanceMode) -> SpellbookConfig {
+        if let Ok(mut auto) = self.automation.lock() {
+            auto.mark_manual_override();
+        }
+        let (prev_uv, prev_clk, profile, gpu_mode, cfg_clone) = {
+            let mut cfg = self.config.lock().expect("config mutex poisoned");
+            let prev_prof = Self::profile_for(&cfg, cfg.performance_mode);
+            let prev_uv = prev_prof.cpu_undervolt_mv;
+            let prev_clk = prev_prof.gpu_clock_limit_mhz;
+            cfg.performance_mode = mode;
+            let prof = Self::profile_for(&cfg, mode).clone();
+            let gm = cfg.gpu_mode;
+            let _ = cfg.save();
+            (prev_uv, prev_clk, prof, gm, cfg.clone())
+        };
+
+        let _ = power::apply_windows_power_overlay(mode);
+        self.apply_profile_hardware(&profile, prev_uv, prev_clk, gpu_mode);
+        append_log(&format!(
+            "Synced external Fn+F5 / kernel thermal policy -> {mode:?} (custom_fans={}, boost={:?})",
+            profile.apply_custom_fans, profile.cpu_boost
+        ));
+        cfg_clone
+    }
+
     pub fn update_power_profile(
         &self,
         mode: PerformanceMode,
@@ -932,9 +960,9 @@ impl SpellbookBackend {
             };
             let _ = cfg.save();
             let msg = if mode == GpuMode::Eco {
-                "BIOS MUX switched from Ultimate to Hybrid Standard — restart Windows first, then Eco mode can power off the dGPU.".to_string()
+                "BIOS MUX switched from Ultimate to Hybrid Standard — reboot your laptop first, then Eco mode can power off the dGPU.".to_string()
             } else {
-                "BIOS MUX switched from Ultimate to Hybrid Standard — restart Windows to apply.".to_string()
+                "BIOS MUX switched from Ultimate to Hybrid Standard — reboot your laptop to apply.".to_string()
             };
             return GpuSwitchResult {
                 config: cfg.clone(),
@@ -1067,15 +1095,11 @@ impl SpellbookBackend {
                 cfg.gpu_mode = GpuMode::Standard;
                 let _ = cfg.save();
                 let hybrid_label = if !dgpu_attached {
-                    "Standard set, but Windows still reports the NVIDIA dGPU disconnected/stalled after waking from Eco — restart Windows to re-attach it cleanly."
+                    "Standard set, but Linux still reports the NVIDIA dGPU disconnected after waking from Eco — reboot to re-attach it cleanly."
                 } else if self.gpu_inventory.is_amd_dgpu {
                     "Hybrid AMD SmartShift (Standard) active — Radeon dGPU wakes for games and sleeps when idle."
                 } else if self.gpu_inventory.is_nvidia_gpu {
-                    if lively_restarted {
-                        "Hybrid NVIDIA Optimus (Standard) active — RTX dGPU woken, NVIDIA services refreshed & Lively Wallpaper pinned to iGPU."
-                    } else {
-                        "Hybrid NVIDIA Optimus (Standard) active — RTX dGPU verified online & ready for games."
-                    }
+                    "Hybrid NVIDIA PRIME (Standard) active — RTX dGPU verified online & ready for games."
                 } else {
                     "Hybrid Graphics (Standard) active — dGPU wakes for games and sleeps when idle."
                 };
@@ -1159,7 +1183,7 @@ impl SpellbookBackend {
                         "Optimized armed (Battery) — close apps using the dGPU so Eco can power it off.".to_string()
                     }
                 } else if !dgpu_attached {
-                    "Optimized set (AC), but Windows still reports the NVIDIA dGPU disconnected (CM_PROB_PHANTOM) — restart Windows to re-attach it cleanly.".to_string()
+                    "Optimized set (AC), but Linux still reports the NVIDIA dGPU disconnected — reboot to re-attach it cleanly.".to_string()
                 } else {
                     "Optimized active — On AC Power: Hybrid Standard ready (auto-switches to Eco 3s after unplugging).".to_string()
                 };
@@ -1210,7 +1234,7 @@ impl SpellbookBackend {
                 let _ = cfg.save();
                 GpuSwitchResult {
                     config: cfg.clone(),
-                    message: "BIOS MUX scheduled for Ultimate (dGPU Direct) — restart Windows to apply.".to_string(),
+                    message: "BIOS MUX scheduled for Ultimate (dGPU Direct) — reboot your laptop to apply.".to_string(),
                     requires_reboot: true,
                     confirmed_eco: Some(false),
                     hw_mux_ultimate: self.acpi.get_gpu_mux_ultimate(),
@@ -1253,7 +1277,7 @@ impl SpellbookBackend {
         if !self.acpi.is_connected() {
             return GpuSwitchResult {
                 config: self.get_config(),
-                message: "ATKACPI not connected — cannot re-initialize hardware GPU.".to_string(),
+                message: "ASUS WMI/sysfs not connected — cannot re-initialize hardware GPU.".to_string(),
                 requires_reboot: false,
                 confirmed_eco: None,
                 hw_mux_ultimate: None,
@@ -1290,7 +1314,7 @@ impl SpellbookBackend {
             message: if attached {
                 "Dedicated GPU recovered & verified online (NVIDIA services refreshed).".to_string()
             } else {
-                "Attempted PnP rescan & driver restart, but Windows still reports the dGPU disconnected — restart Windows to re-attach it cleanly.".to_string()
+                "Attempted PCI rescan & driver reload, but Linux still reports the dGPU disconnected — reboot to re-attach it cleanly.".to_string()
             },
             requires_reboot: !attached,
             confirmed_eco: live_eco,
@@ -1701,8 +1725,11 @@ impl SpellbookBackend {
             std::thread::sleep(std::time::Duration::from_millis(160));
             let muted = audio::is_mic_muted()
                 .ok_or_else(|| "Could not read microphone mute state".to_string())?;
+            if self.acpi.is_connected() {
+                let _ = self.acpi.set_mic_mute_led(muted);
+            }
             append_log(&format!(
-                "Mic Mute synced from ASUSOptimization (M3) -> muted={muted}"
+                "Mic Mute synced from desktop media daemon (M3) -> muted={muted}"
             ));
             return Ok(muted);
         }

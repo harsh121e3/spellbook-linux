@@ -106,8 +106,18 @@ pub fn is_bpf_block_active() -> bool {
     let Ok(out) = run_gpu_helper(&["bpf-block", "status"]) else {
         return false;
     };
-    let lower = out.to_ascii_lowercase();
-    lower.contains("attached=1") || lower.contains("active") || lower.contains("on")
+    let mut attached = false;
+    let mut mode_active = false;
+    for tok in out.split_whitespace() {
+        if let Some((k, v)) = tok.split_once('=') {
+            match k.trim() {
+                "attached" => attached = v.trim() == "1",
+                "mode" => mode_active = v.trim() == "1",
+                _ => {}
+            }
+        }
+    }
+    attached && mode_active
 }
 
 pub fn bpf_block_on(bdf: &str) -> Result<String, String> {

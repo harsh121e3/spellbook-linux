@@ -197,7 +197,7 @@ export function DisplayView({
   const addExcludedApp = async () => {
     const raw = hudExcludeDraft.trim();
     if (!raw) return;
-    const norm = raw.toLowerCase().endsWith(".exe") ? raw : `${raw}.exe`;
+    const norm = raw;
     const cur = config.hud.exclude_apps ?? [];
     if (!cur.some((x) => x.toLowerCase() === norm.toLowerCase())) {
       onSetConfig(await api.setHudConfig({ ...config.hud, exclude_apps: [...cur, norm] }));
@@ -751,17 +751,14 @@ export function DisplayView({
           </div>
         )}
 
-        {/* CARD 4: INTERACTIVE FLOATING FPS HUD STUDIO */}
+        {/* CARD 4: INTERACTIVE FLOATING TELEMETRY HUD STUDIO */}
         <div className="card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 10 }}>
           <div>
             <div className="card-title" style={{ justifyContent: "space-between" }}>
               <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-                <Layers size={15} style={{ color: "var(--accent-2)" }} /> Floating FPS HUD
+                <Layers size={15} style={{ color: "var(--accent-2)" }} /> Floating Telemetry HUD
               </span>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <span className="status-pill" style={{ fontSize: 10.5 }}>
-                  {tel.fps_source === "etw" ? "ETW Kernel FPS" : "DWM FPS"}
-                </span>
                 <button
                   type="button"
                   className={`seg-btn ${config.hud.move_mode ? "active" : ""}`}
@@ -838,7 +835,7 @@ export function DisplayView({
             <div className="setting-row">
               <div>
                 <div className="setting-label">Enable Floating HUD</div>
-                <div className="setting-desc">Click-through transparent FPS &amp; thermal strip</div>
+                <div className="setting-desc">Click-through transparent thermal, fan &amp; battery strip</div>
               </div>
               <button
                 type="button"
@@ -900,7 +897,6 @@ export function DisplayView({
               <div className="seg-group" style={{ justifyContent: "flex-end" }}>
                 {(
                   [
-                    ["show_fps", "FPS"],
                     ["show_temps", "Temps"],
                     ["show_fans", "Fans"],
                     ["show_ram_ring", "RAM"],
@@ -948,7 +944,7 @@ export function DisplayView({
                 <input
                   className="text-input"
                   style={{ flex: 1, fontSize: 11.5, padding: "4px 8px" }}
-                  placeholder="Add .exe (e.g. potplayer.exe)"
+                  placeholder="Add process (e.g. mpv, vlc, firefox)"
                   value={hudExcludeDraft}
                   onChange={(e) => onSetHudExcludeDraft(e.target.value)}
                   onKeyDown={(e) => {

@@ -164,7 +164,7 @@ export function FloatingHudStrip() {
             : isWyrm
               ? "1.5px solid rgba(122, 215, 240, 0.62)"
               : "1.5px solid var(--border-strong)",
-          borderRadius: isWyrm ? 14 : config.theme === "cyberpunk" ? 10 : 20,
+          borderRadius: isWyrm ? 14 : isRonin ? 10 : 20,
           boxShadow: isWyrm
             ? "inset 0 1px 0 rgba(232, 244, 255, 0.38), 0 0 24px rgba(122, 215, 240, 0.30), 0 8px 20px rgba(0, 0, 0, 0.65)"
             : "var(--accent-glow), 0 6px 18px rgba(0, 0, 0, 0.58)",
@@ -211,7 +211,6 @@ export function FloatingHudStrip() {
             <circle cx="270" cy="58" r="32" fill="none" stroke="var(--accent)" strokeOpacity="0.16" strokeDasharray="6 6" />
           </svg>
         )}
-        {hud.move_mode && <div style={{ position: "absolute", top: 5, right: 14, fontSize: 9, fontWeight: 800, letterSpacing: ".12em", color: "var(--accent)", zIndex: 2 }}>DRAG TO MOVE</div>}
         {/* Top subtle accent light beam */}
         <div
           style={{

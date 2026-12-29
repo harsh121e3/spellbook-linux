@@ -248,6 +248,10 @@ pub fn sample_storage_and_drives() -> ((f32, f32), Vec<ExternalDriveInfo>) {
 pub fn open_drive_in_explorer(mount_path: &str) -> Result<(), String> {
     Command::new("xdg-open")
         .arg(mount_path)
+        .env_remove("__NV_PRIME_RENDER_OFFLOAD")
+        .env_remove("__GLX_VENDOR_LIBRARY_NAME")
+        .env_remove("DRI_PRIME")
+        .env_remove("WEBKIT_DISABLE_DMABUF_RENDERER")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -50,7 +50,8 @@ static LAST_TRAY_LEFT_CLICK: OnceLock<Mutex<Instant>> = OnceLock::new();
 static WINDOW_BUILD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static QUITTING: AtomicBool = AtomicBool::new(false);
 static MAIN_WIN_GEN: AtomicU64 = AtomicU64::new(0);
-static TOAST_WIN_GEN: AtomicU64 = AtomicU64::new(0);
+static NOTIFY_IDS: OnceLock<Mutex<std::collections::HashMap<String, (u32, Instant)>>> =
+    OnceLock::new();
 
 fn win_lock() -> &'static Mutex<()> {
     WINDOW_BUILD_LOCK.get_or_init(|| Mutex::new(()))
@@ -83,28 +84,6 @@ fn schedule_main_hibernation(app: AppHandle, delay_secs: u64) {
     });
 }
 
-fn schedule_toast_hibernation(app: AppHandle, epoch: u64) {
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        if TOAST_WIN_GEN.load(Ordering::SeqCst) != epoch {
-            return;
-        }
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            let _guard = win_lock().lock();
-            if TOAST_WIN_GEN.load(Ordering::SeqCst) != epoch {
-                return;
-            }
-            if let Some(win) = app.get_webview_window("toast") {
-                if !win.is_visible().unwrap_or(false) {
-                    let _ = win.destroy();
-                    spellbook_core::system_info::trim_process_working_set();
-                }
-            }
-        })
-        .await;
-    });
-}
-
 fn claim_tray_left_click() -> bool {
     let stamp =
         LAST_TRAY_LEFT_CLICK.get_or_init(|| Mutex::new(Instant::now() - Duration::from_secs(1)));
@@ -119,6 +98,7 @@ fn claim_tray_left_click() -> bool {
 }
 
 fn show_window_no_activate(win: &WebviewWindow) {
+    let _ = win.set_focusable(false);
     let _ = win.show();
 }
 
@@ -136,7 +116,21 @@ fn show_and_focus_window(win: &WebviewWindow) {
     }
     let _ = win.show();
     let _ = win.unminimize();
-    let _ = win.set_focus();
+    if win.label() == "main" {
+        // Bypass GNOME Shell / Mutter's "Spellbook is ready" focus-stealing block on X11:
+        // briefly mark always-on-top, call set_focus, and send EWMH _NET_ACTIVE_WINDOW (source=2).
+        let _ = win.set_always_on_top(true);
+        let _ = win.set_focus();
+        let w_clone = win.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(45));
+            hotkeys::x11_activate_main_window();
+            std::thread::sleep(Duration::from_millis(80));
+            let _ = w_clone.set_always_on_top(false);
+        });
+    } else {
+        let _ = win.set_focus();
+    }
 }
 
 fn light_mode_label(mode: AuraMode) -> &'static str {
@@ -288,7 +282,7 @@ fn sync_hud_window_off_thread(app: &AppHandle, backend: &SpellbookBackend) {
     }
 
     let hud_scale = (cfg.hud.scale_percent.clamp(50, 150) as f64) / 100.0;
-    let w = (540.0 * hud_scale + 16.0).round();
+    let w = (576.0 * hud_scale + 16.0).round();
     let h = (116.0 * hud_scale + 16.0).round();
     let monitor_scale = primary_scale_factor(app);
     let (left_px, top_px, right_px, bottom_px) = primary_work_area();
@@ -312,7 +306,8 @@ fn sync_hud_window_off_thread(app: &AppHandle, backend: &SpellbookBackend) {
         let _ = win.set_size(LogicalSize::new(w, h));
         let _ = win.set_position(LogicalPosition::new(x, y));
         let _ = win.set_ignore_cursor_events(!cfg.hud.move_mode);
-        show_window_no_activate(&win);
+        let _ = win.set_focusable(cfg.hud.move_mode);
+        let _ = win.show();
         return;
     }
 
@@ -345,58 +340,70 @@ fn sync_hud_window_off_thread(app: &AppHandle, backend: &SpellbookBackend) {
     }
 }
 
-fn toast_window_position(app: &AppHandle, loc: ScreenCorner, w: f64, h: f64) -> (f64, f64) {
-    let scale = primary_scale_factor(app);
-    let (left_px, top_px, right_px, bottom_px) = primary_work_area();
-    let (left, top, right, bottom) = (
-        left_px / scale,
-        top_px / scale,
-        right_px / scale,
-        bottom_px / scale,
-    );
-    let pad = 20.0;
-    match loc {
-        ScreenCorner::TopLeft => (left + pad, top + pad),
-        ScreenCorner::TopRight => (right - w - pad, top + pad),
-        ScreenCorner::BottomLeft => (left + pad, bottom - h - pad),
-        ScreenCorner::BottomRight => (right - w - pad, bottom - h - pad),
-    }
-}
+fn send_linux_desktop_notification(
+    toast: &CoalescedToast,
+    duration_secs: u8,
+    show_progress: bool,
+) {
+    let icon = if std::path::Path::new("/usr/share/icons/hicolor/256x256/apps/spellbook.png").exists() {
+        "/usr/share/icons/hicolor/256x256/apps/spellbook.png"
+    } else {
+        "spellbook"
+    };
+    let timeout_ms = (u32::from(duration_secs.clamp(2, 8)) * 1000).to_string();
+    let sync_hint = format!("string:x-canonical-private-synchronous:spellbook-{}", toast.key);
 
-/// MUST be called from a non-main thread so creating `"toast"` never deadlocks WebView2.
-fn ensure_toast_window_off_thread(app: &AppHandle, loc: ScreenCorner, show: bool) {
-    let _guard = win_lock().lock();
-    let w = 368.0;
-    let h = 114.0;
-    let (x, y) = toast_window_position(app, loc, w, h);
+    let ttl = Duration::from_secs(u64::from(duration_secs.clamp(2, 8)) + 2);
+    let prev_id = NOTIFY_IDS
+        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .ok()
+        .and_then(|m| {
+            m.get(&toast.key)
+                .and_then(|&(id, ts)| if ts.elapsed() < ttl { Some(id) } else { None })
+        });
 
-    if let Some(win) = app.get_webview_window("toast") {
-        let _ = win.set_size(LogicalSize::new(w, h));
-        let _ = win.set_position(LogicalPosition::new(x, y));
-        if show {
-            show_window_no_activate(&win);
+    let mut cmd = std::process::Command::new("notify-send");
+    cmd.args([
+        "-a",
+        "Spellbook",
+        "-i",
+        icon,
+        "-t",
+        &timeout_ms,
+        "-p",
+        "-h",
+        "boolean:transient:true",
+        "-h",
+        &sync_hint,
+    ]);
+    if let Some(id) = prev_id {
+        if id > 0 {
+            cmd.args(["-r", &id.to_string()]);
         }
-        return;
+    }
+    if show_progress {
+        if let Some(pct) = toast.progress_pct {
+            cmd.args(["-h", &format!("int:value:{}", pct.min(100))]);
+        }
+    }
+    cmd.arg(&toast.title);
+    if !toast.detail.trim().is_empty() {
+        cmd.arg(&toast.detail);
     }
 
-    if let Ok(win) = WebviewWindowBuilder::new(app, "toast", WebviewUrl::App("index.html".into()))
-        .title("Spellbook OSD")
-        .inner_size(w, h)
-        .position(x, y)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .focused(false)
-        .visible(show)
-        .build()
-    {
-        if show {
-            show_window_no_activate(&win);
-        } else {
-            let _ = win.hide();
+    if let Ok(out) = cmd.stdin(std::process::Stdio::null()).output() {
+        if out.status.success() {
+            if let Ok(new_id) = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>() {
+                if new_id > 0 {
+                    if let Ok(mut map) = NOTIFY_IDS
+                        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                        .lock()
+                    {
+                        map.insert(toast.key.clone(), (new_id, Instant::now()));
+                    }
+                }
+            }
         }
     }
 }
@@ -426,13 +433,11 @@ fn emit_toast(app: &AppHandle, cfg: &SpellbookConfig, is_fullscreen: bool, toast
         }
     }
 
-    let loc = n.location;
-    let ah = app.clone();
+    let duration_secs = n.duration_secs;
+    let show_progress = n.show_progress;
     let payload = toast.clone();
-    TOAST_WIN_GEN.fetch_add(1, Ordering::SeqCst);
     tauri::async_runtime::spawn_blocking(move || {
-        ensure_toast_window_off_thread(&ah, loc, true);
-        let _ = ah.emit("toast-event", &payload);
+        send_linux_desktop_notification(&payload, duration_secs, show_progress);
     });
 }
 
@@ -453,8 +458,20 @@ async fn open_main_window(app: AppHandle) {
 #[tauri::command]
 async fn navigate_main_page(app: AppHandle, page: String) {
     let _ = tauri::async_runtime::spawn_blocking(move || {
+        let was_present = app.get_webview_window("main").is_some();
         show_or_recreate_main_window_off_thread(&app);
         let _ = app.emit("navigate-page", &page);
+        if !was_present {
+            // Recreated WebView needs time to mount React & register the navigate-page listener
+            let ah = app.clone();
+            let p = page.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(650)).await;
+                let _ = ah.emit("navigate-page", &p);
+                tokio::time::sleep(Duration::from_millis(650)).await;
+                let _ = ah.emit("navigate-page", &p);
+            });
+        }
     })
     .await;
 }
@@ -478,8 +495,6 @@ async fn hide_toast_window(app: AppHandle, state: State<'_, AppState>) -> Result
     if let Some(win) = app.get_webview_window("toast") {
         let _ = win.hide();
     }
-    let epoch = TOAST_WIN_GEN.load(Ordering::SeqCst);
-    schedule_toast_hibernation(app, epoch);
     Ok(())
 }
 
@@ -535,12 +550,25 @@ fn theme_assets_dir(theme_id: &str) -> std::path::PathBuf {
 }
 
 fn linux_file_dialog(title: &str, filter: &str, save_default: Option<&str>) -> Result<String, String> {
+    let resolved_save = save_default.map(|def| {
+        if def.contains('/') {
+            def.to_string()
+        } else {
+            let dl = spellbook_core::linux_sysfs::home_dir().join("Downloads");
+            let base = if dl.is_dir() {
+                dl
+            } else {
+                spellbook_core::linux_sysfs::home_dir()
+            };
+            base.join(def).to_string_lossy().to_string()
+        }
+    });
     let mut z = std::process::Command::new("zenity");
     z.arg("--file-selection").arg(format!("--title={title}"));
     if !filter.is_empty() {
         z.arg(format!("--file-filter={filter}"));
     }
-    if let Some(def) = save_default {
+    if let Some(ref def) = resolved_save {
         z.arg("--save").arg("--confirm-overwrite").arg(format!("--filename={def}"));
     }
     if let Ok(out) = z.output() {
@@ -550,10 +578,15 @@ fn linux_file_dialog(title: &str, filter: &str, save_default: Option<&str>) -> R
         return Ok(String::new());
     }
     let mut k = std::process::Command::new("kdialog");
-    if let Some(def) = save_default {
+    k.arg("--title").arg(title);
+    if let Some(ref def) = resolved_save {
         k.arg("--getsavefilename").arg(def);
     } else {
-        k.arg("--getopenfilename").arg(".");
+        k.arg("--getopenfilename")
+            .arg(spellbook_core::linux_sysfs::home_dir());
+    }
+    if !filter.is_empty() {
+        k.arg(filter);
     }
     if let Ok(out) = k.output() {
         if out.status.success() {
@@ -1415,6 +1448,7 @@ async fn set_system_flags(
     })
     .await
     .map_err(|e| e.to_string())?;
+    state.hotkeys.set_fn_lock(cfg.fn_lock);
     let _ = app.emit("config-changed", &cfg);
     Ok(cfg)
 }
@@ -1494,6 +1528,20 @@ async fn get_hid_gamepads() -> Result<Vec<spellbook_core::gamepad_hid::HidGamepa
     tauri::async_runtime::spawn_blocking(spellbook_core::gamepad_hid::scan_hid_gamepads)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn rumble_gamepad(
+    index: Option<u32>,
+    duration_ms: u16,
+    strong: f32,
+    weak: f32,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        spellbook_core::gamepad_hid::rumble_linux_gamepad(index, duration_ms, strong, weak)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1714,7 +1762,7 @@ async fn check_app_update() -> Result<spellbook_core::updates::AppUpdateInfo, St
 
 #[tauri::command]
 async fn install_app_update(
-    app: AppHandle,
+    _app: AppHandle,
     download_url: String,
     asset_name: String,
 ) -> Result<String, String> {
@@ -1723,21 +1771,6 @@ async fn install_app_update(
     })
     .await
     .map_err(|e| e.to_string())??;
-
-    // CRITICAL: Mark QUITTING=true so RunEvent::ExitRequested (tray hibernation guard) does NOT
-    // cancel ah.exit(0), releasing the OS file lock on Spellbook.exe so the updater can swap it!
-    let ah = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(320)).await;
-        QUITTING.store(true, Ordering::SeqCst);
-        for (_, win) in ah.webview_windows() {
-            let _ = win.close();
-        }
-        ah.exit(0);
-        // Hard safety net: if WebView2 teardown stalls beyond 1.6s, exit so the updater never times out
-        tokio::time::sleep(Duration::from_millis(1600)).await;
-        std::process::exit(0);
-    });
     Ok(msg)
 }
 
@@ -1751,6 +1784,10 @@ async fn open_release_page(url: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         std::process::Command::new("xdg-open")
             .arg(&u)
+            .env_remove("__NV_PRIME_RENDER_OFFLOAD")
+            .env_remove("__GLX_VENDOR_LIBRARY_NAME")
+            .env_remove("DRI_PRIME")
+            .env_remove("WEBKIT_DISABLE_DMABUF_RENDERER")
             .spawn()
             .map(|_| ())
             .map_err(|e| format!("Failed opening release page: {e}"))
@@ -1871,13 +1908,16 @@ struct PrerequisiteInstallResult {
 }
 
 fn build_prereq_status(caps: &HardwareCapabilities) -> PrerequisitesStatus {
+    let has_pkg_mgr = ["apt-get", "dnf", "pacman", "zypper"]
+        .iter()
+        .any(|p| spellbook_core::linux_sysfs::find_executable(p).is_some());
     PrerequisitesStatus {
         acpi_connected: caps.acpi_connected,
         is_admin: caps.is_admin,
         pawn_status: caps.pawn_status.clone(),
         has_ytdlp: find_media_tool("yt-dlp").is_some(),
         has_ffmpeg: find_media_tool("ffmpeg").is_some(),
-        has_winget: spellbook_core::linux_sysfs::find_executable("apt").is_some(),
+        has_winget: has_pkg_mgr,
         supports_visual: caps.supports_visual,
     }
 }
@@ -1917,10 +1957,42 @@ async fn install_prerequisite(
                 spellbook_core::gpu_helper::find_gpu_helper().is_some(),
                 "On Linux, Spellbook uses the native gpu-helper, RAPL powercap, and optional ryzen_smu kernel driver. Run sudo ./install/install-linux.sh to install udev rules and gpu-helper.".to_string(),
             ),
-            "ytdlp" | "ffmpeg" | "media-tools" => (
-                false,
-                "Install media tools with: sudo apt install yt-dlp ffmpeg".to_string(),
-            ),
+            "ytdlp" | "ffmpeg" | "media-tools" => {
+                let installed = if spellbook_core::linux_sysfs::find_executable("pkexec").is_some() {
+                    let args: Option<(&str, Vec<&str>)> =
+                        if spellbook_core::linux_sysfs::find_executable("apt-get").is_some() {
+                            Some(("apt-get", vec!["install", "-y", "yt-dlp", "ffmpeg"]))
+                        } else if spellbook_core::linux_sysfs::find_executable("dnf").is_some() {
+                            Some(("dnf", vec!["install", "-y", "yt-dlp", "ffmpeg"]))
+                        } else if spellbook_core::linux_sysfs::find_executable("pacman").is_some() {
+                            Some(("pacman", vec!["-S", "--noconfirm", "yt-dlp", "ffmpeg"]))
+                        } else if spellbook_core::linux_sysfs::find_executable("zypper").is_some() {
+                            Some(("zypper", vec!["install", "-y", "yt-dlp", "ffmpeg"]))
+                        } else {
+                            None
+                        };
+                    if let Some((mgr, mgr_args)) = args {
+                        std::process::Command::new("pkexec")
+                            .arg(mgr)
+                            .args(&mgr_args)
+                            .status()
+                            .map(|s| s.success())
+                            .unwrap_or(false)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if installed {
+                    (true, "Installed yt-dlp and ffmpeg successfully.".to_string())
+                } else {
+                    (
+                        false,
+                        "Install media tools with your package manager (e.g. sudo apt install yt-dlp ffmpeg).".to_string(),
+                    )
+                }
+            }
             _ => (false, format!("Unknown prerequisite component: {component}")),
         };
 
@@ -2139,7 +2211,7 @@ async fn import_startup_video_youtube(
             .unwrap_or_else(|| std::path::Path::new("."))
             .join("_custom_yt");
         let _ = std::fs::create_dir_all(&tmp_dir);
-        let raw_file = tmp_dir.join(format!("{}_raw.mp4", theme.replace(['/', '\\'], "_")));
+        let raw_file = tmp_dir.join(format!("{}_raw.mp4", sanitize_slug(&theme)));
         let _ = std::fs::remove_file(&raw_file);
 
         let section = format!("*{start:.1}-{dl_end:.1}");
@@ -2211,11 +2283,16 @@ async fn get_mic_muted(state: State<'_, AppState>) -> Result<bool, String> {
 pub fn run(start_minimized: bool) {
     env_logger::init();
     std::panic::set_hook(Box::new(|info| {
-        spellbook_core::append_log(&format!("PANIC: {info}"));
+        let msg = format!("PANIC: {info}");
+        spellbook_core::append_log(&msg);
+        let crash_path = spellbook_core::linux_sysfs::xdg_data_dir().join("crash.log");
+        let _ = std::fs::write(&crash_path, format!("{msg}\n"));
     }));
 
     let backend = Arc::new(SpellbookBackend::new());
-    let initial_hotkeys = backend.get_config().hotkeys;
+    let initial_cfg = backend.get_config();
+    let initial_hotkeys = initial_cfg.hotkeys;
+    let initial_fn_lock = initial_cfg.fn_lock;
 
     let close_backend = backend.clone();
     let bg_backend = backend.clone();
@@ -2243,7 +2320,7 @@ pub fn run(start_minimized: bool) {
         })
         .setup(move |app| {
             let hk_app = app.handle().clone();
-            let hotkeys = Arc::new(HotkeyManager::start(initial_hotkeys, move |action| {
+            let hotkeys = Arc::new(HotkeyManager::start(initial_hotkeys, initial_fn_lock, move |action| {
                 let app_h = hk_app.clone();
                 let b = hk_backend.clone();
                 tauri::async_runtime::spawn_blocking(move || {
@@ -2276,7 +2353,7 @@ pub fn run(start_minimized: bool) {
                                     key: "performance_mode".into(),
                                     category: "power".into(),
                                     title: format!("Power Profile: {next:?}"),
-                                    detail: "Applied firmware & Windows power overlay".into(),
+                                    detail: "Applied firmware & Linux power profile".into(),
                                     progress_pct: Some(pct),
                                     target_page: "performance".into(),
                                 },
@@ -2415,7 +2492,7 @@ pub fn run(start_minimized: bool) {
                 latest_toast: Mutex::new(None),
             });
 
-            let launch_hidden = start_minimized || backend.get_config().start_minimized;
+            let launch_hidden = start_minimized;
             if launch_hidden {
                 if let Some(win) = app.get_webview_window("main") {
                     hide_window_force(&win);
@@ -2587,7 +2664,7 @@ pub fn run(start_minimized: bool) {
                                     } else {
                                         "Touchpad: Off".into()
                                     },
-                                    detail: "Precision TouchPad state updated".into(),
+                                    detail: "Touchpad state updated".into(),
                                     progress_pct: None,
                                     target_page: "devices".into(),
                                 },
@@ -2598,6 +2675,9 @@ pub fn run(start_minimized: bool) {
                             let next = !cfg.fn_lock;
                             let updated =
                                 b.set_system_flags(next, cfg.boot_sound, None, None, None, None);
+                            if let Some(st) = app_h.try_state::<AppState>() {
+                                st.hotkeys.set_fn_lock(next);
+                            }
                             let _ = app_h.emit("config-changed", &updated);
                             emit_toast(
                                 &app_h,
@@ -2626,8 +2706,8 @@ pub fn run(start_minimized: bool) {
                                 CoalescedToast {
                                     key: "win_lock".into(),
                                     category: "devices".into(),
-                                    title: "Win-Lock Toggled".into(),
-                                    detail: "Windows key lock switched".into(),
+                                    title: "Super-Lock Toggled".into(),
+                                    detail: "Super key lock switched".into(),
                                     progress_pct: None,
                                     target_page: "devices".into(),
                                 },
@@ -2726,7 +2806,66 @@ pub fn run(start_minimized: bool) {
                             }
                         }
                         AsusHwEvent::CalculatorKey => {
-                            let _ = std::process::Command::new("calc.exe").spawn();
+                            for calc in [
+                                "gnome-calculator",
+                                "kcalc",
+                                "qalculate-gtk",
+                                "mate-calc",
+                                "galculator",
+                                "xcalc",
+                            ] {
+                                if std::process::Command::new(calc)
+                                    .env_remove("__NV_PRIME_RENDER_OFFLOAD")
+                                    .env_remove("__GLX_VENDOR_LIBRARY_NAME")
+                                    .env_remove("DRI_PRIME")
+                                    .env_remove("WEBKIT_DISABLE_DMABUF_RENDERER")
+                                    .spawn()
+                                    .is_ok()
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                        AsusHwEvent::ScreenshotKey => {
+                            // X11 drops KEY_SELECTIVE_SCREENSHOT (634 > 247), so trigger the desktop
+                            // interactive screenshot UI directly (GNOME Shell D-Bus first, then fallbacks).
+                            let gnome_ok = std::process::Command::new("gdbus")
+                                .args([
+                                    "call",
+                                    "--session",
+                                    "--dest",
+                                    "org.gnome.Shell.Screenshot",
+                                    "--object-path",
+                                    "/org/gnome/Shell/Screenshot",
+                                    "--method",
+                                    "org.gnome.Shell.Screenshot.InteractiveScreenshot",
+                                ])
+                                .stdin(std::process::Stdio::null())
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
+                                .spawn()
+                                .is_ok();
+                            if !gnome_ok {
+                                for (prog, args) in [
+                                    ("cosmic-screenshot", &["--interactive=true"][..]),
+                                    ("spectacle", &["-r"][..]),
+                                    ("flameshot", &["gui"][..]),
+                                    ("gnome-screenshot", &["-i"][..]),
+                                    ("xfce4-screenshooter", &["-r"][..]),
+                                ] {
+                                    if std::process::Command::new(prog)
+                                        .args(args)
+                                        .env_remove("__NV_PRIME_RENDER_OFFLOAD")
+                                        .env_remove("__GLX_VENDOR_LIBRARY_NAME")
+                                        .env_remove("DRI_PRIME")
+                                        .env_remove("WEBKIT_DISABLE_DMABUF_RENDERER")
+                                        .spawn()
+                                        .is_ok()
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
                         }
                         AsusHwEvent::PowerStateNotice => {}
                         AsusHwEvent::Unknown(code) => {
@@ -2736,6 +2875,56 @@ pub fn run(start_minimized: bool) {
                     }
                 });
             });
+
+            // Watch `throttle_thermal_policy` / `platform-profile` for kernel-intercepted Fn+F5
+            // (On Linux 5.15+/7.0, `asus-nb-wmi` handles Fn+F5 in-kernel and drops KEY_PROG4!)
+            let ttp_app = app.handle().clone();
+            let ttp_backend = backend.clone();
+            std::thread::Builder::new()
+                .name("spellbook-fnf5-watcher".into())
+                .spawn(move || {
+                    let mut last_code = ttp_backend.acpi.read_hw_thermal_policy_code();
+                    loop {
+                        std::thread::sleep(Duration::from_millis(150));
+                        let Some(code) = ttp_backend.acpi.read_hw_thermal_policy_code() else {
+                            continue;
+                        };
+                        if Some(code) == last_code {
+                            continue;
+                        }
+                        last_code = Some(code);
+                        if ttp_backend.acpi.was_thermal_policy_written_recently(code) {
+                            continue;
+                        }
+                        let mode = match code {
+                            1 => PerformanceMode::Turbo,
+                            2 => PerformanceMode::Silent,
+                            _ => PerformanceMode::Balanced,
+                        };
+                        let updated = ttp_backend.sync_external_performance_mode(mode);
+                        let snap = ttp_backend.cached_telemetry();
+                        let pct = match mode {
+                            PerformanceMode::Silent => 33,
+                            PerformanceMode::Balanced | PerformanceMode::Custom => 66,
+                            PerformanceMode::Turbo => 100,
+                        };
+                        let _ = ttp_app.emit("config-changed", &updated);
+                        emit_toast(
+                            &ttp_app,
+                            &updated,
+                            snap.is_fullscreen_active,
+                            CoalescedToast {
+                                key: "performance_mode".into(),
+                                category: "power".into(),
+                                title: format!("Power Profile: {mode:?}"),
+                                detail: "Fn+F5 thermal & fan profile applied".into(),
+                                progress_pct: Some(pct),
+                                target_page: "performance".into(),
+                            },
+                        );
+                    }
+                })
+                .ok();
 
             // Start low-level keyboard hook unconditionally for Num Lock / Caps Lock OSD popups
             // (and Keypress Ripple timing)
@@ -2788,10 +2977,17 @@ pub fn run(start_minimized: bool) {
             std::thread::spawn(move || {
                 use std::io::Read;
                 use std::os::unix::net::UnixListener;
-                let base = std::env::var_os("XDG_RUNTIME_DIR")
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
-                let sock = base.join("spellbook.sock");
+                let sock = if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+                    if !dir.is_empty() {
+                        std::path::PathBuf::from(dir).join("spellbook.sock")
+                    } else {
+                        let uid = unsafe { libc::geteuid() };
+                        std::path::PathBuf::from(format!("/tmp/spellbook-{uid}.sock"))
+                    }
+                } else {
+                    let uid = unsafe { libc::geteuid() };
+                    std::path::PathBuf::from(format!("/tmp/spellbook-{uid}.sock"))
+                };
                 let _ = std::fs::remove_file(&sock);
                 if let Ok(listener) = UnixListener::bind(&sock) {
                     for stream in listener.incoming().flatten() {
@@ -2817,6 +3013,18 @@ pub fn run(start_minimized: bool) {
                     let cfg = b.get_config();
                     match act {
                         light_engine::FnLockAction::VolumeMute => {
+                            let toggled_wp = std::process::Command::new("wpctl")
+                                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+                                .stdin(std::process::Stdio::null())
+                                .status()
+                                .map(|s| s.success())
+                                .unwrap_or(false);
+                            if !toggled_wp {
+                                let _ = std::process::Command::new("pactl")
+                                    .args(["set-sink-mute", "@DEFAULT_SINK@", "toggle"])
+                                    .stdin(std::process::Stdio::null())
+                                    .status();
+                            }
                             emit_toast(
                                 &ah,
                                 &cfg,
@@ -2830,6 +3038,45 @@ pub fn run(start_minimized: bool) {
                                     target_page: "devices".into(),
                                 },
                             );
+                        }
+                        light_engine::FnLockAction::Screenshot => {
+                            let gnome_ok = std::process::Command::new("gdbus")
+                                .args([
+                                    "call",
+                                    "--session",
+                                    "--dest",
+                                    "org.gnome.Shell.Screenshot",
+                                    "--object-path",
+                                    "/org/gnome/Shell/Screenshot",
+                                    "--method",
+                                    "org.gnome.Shell.Screenshot.InteractiveScreenshot",
+                                ])
+                                .stdin(std::process::Stdio::null())
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
+                                .spawn()
+                                .is_ok();
+                            if !gnome_ok {
+                                for (prog, args) in [
+                                    ("cosmic-screenshot", &["--interactive=true"][..]),
+                                    ("spectacle", &["-r"][..]),
+                                    ("flameshot", &["gui"][..]),
+                                    ("gnome-screenshot", &["-i"][..]),
+                                    ("xfce4-screenshooter", &["-r"][..]),
+                                ] {
+                                    if std::process::Command::new(prog)
+                                        .args(args)
+                                        .env_remove("__NV_PRIME_RENDER_OFFLOAD")
+                                        .env_remove("__GLX_VENDOR_LIBRARY_NAME")
+                                        .env_remove("DRI_PRIME")
+                                        .env_remove("WEBKIT_DISABLE_DMABUF_RENDERER")
+                                        .spawn()
+                                        .is_ok()
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
                         }
                         light_engine::FnLockAction::KbLightDown | light_engine::FnLockAction::KbLightUp => {
                             let delta = if act == light_engine::FnLockAction::KbLightUp { 1 } else { -1 };
@@ -2975,9 +3222,9 @@ pub fn run(start_minimized: bool) {
 
             let tray_backend = bg_backend.clone();
             let mut tray_builder = TrayIconBuilder::new()
-                .tooltip("Spellbook — Left-click Open/Hide · Right-click Menu")
+                .tooltip("Spellbook — Click for Menu")
                 .menu(&menu)
-                .show_menu_on_left_click(false)
+                .show_menu_on_left_click(true)
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
@@ -3230,26 +3477,17 @@ pub fn run(start_minimized: bool) {
                     if light.brightness > 0 && !light.accent_sync && light.mode.is_software_driven() {
                         let b = light_backend.clone();
                         let delay_ms = match light.mode {
+                            AuraMode::KeypressRipple => 45,
                             AuraMode::AudioPulse | AuraMode::CyberFlicker => 85,
-                            AuraMode::AmbientSync => 250,
+                            AuraMode::AmbientSync => 120,
                             AuraMode::Heartbeat | AuraMode::Ember => 110,
-                            AuraMode::KeypressRipple
-                            | AuraMode::DualWave
+                            AuraMode::DualWave
                             | AuraMode::Aurora
                             | AuraMode::TypingHeat => 110,
                             _ => 1000,
                         };
                         let _ = tauri::async_runtime::spawn_blocking(move || {
                             let snap = b.cached_telemetry();
-                            // Never run GDI StretchBlt screen capture during fullscreen dGPU rendering:
-                            // reading back RTX VRAM -> RAM stalls DirectFlip/MPO and causes Hybrid/dGPU stutter.
-                            if light.mode == AuraMode::AmbientSync
-                                && snap.is_fullscreen_active
-                                && snap.hw_gpu_eco != Some(true)
-                                && snap.gpu_mode != GpuMode::Eco
-                            {
-                                return;
-                            }
                             b.tick_dynamic_light(
                                 snap.cpu_temp_c,
                                 snap.gpu_temp_c,
@@ -3331,6 +3569,7 @@ pub fn run(start_minimized: bool) {
             toggle_mic_mute,
             get_mic_muted,
             get_hid_gamepads,
+            rumble_gamepad,
             launch_game,
             fetch_game_cover,
             fetch_game_art,

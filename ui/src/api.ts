@@ -34,7 +34,7 @@ import type {
   VisualMode,
 } from "./types";
 
-export const APP_VERSION = "1.10.3";
+export const APP_VERSION = "1.10.4";
 
 export const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -310,7 +310,7 @@ export const api = {
       mockConfig = { ...mockConfig, gpu_mode: mode };
       return {
         config: structuredClone(mockConfig),
-        message: mode === "ultimate" ? "BIOS MUX scheduled for Ultimate — restart Windows to apply." : `GPU mode set to ${mode}`,
+        message: mode === "ultimate" ? "BIOS MUX scheduled for Ultimate — reboot to apply." : `GPU mode set to ${mode}`,
         requires_reboot: mode === "ultimate",
         confirmed_eco: mode === "eco",
         hw_mux_ultimate: mode === "ultimate",
@@ -600,6 +600,10 @@ export const api = {
   async getHidGamepads(): Promise<HidGamepadInfo[]> {
     if (!isTauri()) return [];
     return invoke<HidGamepadInfo[]>("get_hid_gamepads");
+  },
+  async rumbleGamepad(index?: number, durationMs = 240, strong = 0.65, weak = 0.45): Promise<void> {
+    if (!isTauri()) return;
+    await invoke("rumble_gamepad", { index: index ?? null, durationMs, strong, weak }).catch(() => {});
   },
   async openMainWindow(): Promise<void> {
     if (isTauri()) await invoke("open_main_window");

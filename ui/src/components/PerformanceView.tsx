@@ -225,8 +225,8 @@ export function PerformanceView({
                   <div className="setting-label">Ryzen Undervolt</div>
                   <div className="setting-desc">
                     {caps.pawn_status === "available"
-                      ? "Cooler clocks via PawnIO (-5 to -20 recommended)"
-                      : "Optional: install PawnIO driver to enable"}
+                      ? "Cooler clocks via ryzen_smu (-5 to -20 recommended)"
+                      : "Optional: load ryzen_smu kernel module to enable"}
                   </div>
                 </div>
                 <div className="slider-wrap" style={{ gap: 8 }}>
@@ -239,7 +239,7 @@ export function PerformanceView({
                       onClick={() => void onInstallPrereq("pawnio")}
                     >
                       <Download size={11} style={{ verticalAlign: "middle", marginRight: 4 }} />
-                      {prereqBusy === "pawnio" ? "Installing…" : "Install PawnIO"}
+                      {prereqBusy === "pawnio" ? "Checking…" : "Setup Helper"}
                     </button>
                   )}
                   <input

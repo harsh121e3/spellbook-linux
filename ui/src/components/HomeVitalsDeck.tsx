@@ -34,7 +34,7 @@ function getThemeVitalsMeta(theme: ThemeId, customTheme?: CustomTheme): VitalsLa
   if (customTheme) {
     return {
       ram: customTheme.label_ram?.trim() || "MEMORY (RAM)",
-      storage: customTheme.label_storage?.trim() || "STORAGE (C:)",
+      storage: customTheme.label_storage?.trim() || "STORAGE (/)",
       battery: customTheme.label_battery?.trim() || "BATTERY & ETA",
       cooling: customTheme.label_cooling?.trim() || "FANS & COOLING",
       cornerStyle: customTheme.card_style === "sharp" ? "hud" : "clean",
@@ -79,7 +79,7 @@ function getThemeVitalsMeta(theme: ThemeId, customTheme?: CustomTheme): VitalsLa
   if (theme === "arcane") {
     return {
       ram: "MANA MEMORY",
-      storage: "STORAGE (C:)",
+      storage: "STORAGE (/)",
       battery: "BATTERY & ETA",
       cooling: "WARD COOLING",
       cornerStyle: "ornate",
